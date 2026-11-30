@@ -579,10 +579,35 @@ gboolean janus_is_folder_protected(const char *path) {
 	/* Resolve the pathname to its real path first */
 	char resolved[PATH_MAX+1];
 	resolved[0] = '\0';
-	if(realpath(path, resolved) == NULL && errno != ENOENT) {
-		JANUS_LOG(LOG_ERR, "Error resolving path '%s'... %d (%s)\n",
-			path, errno, g_strerror(errno));
-		return TRUE;
+	if(realpath(path, resolved) == NULL) {
+		if(errno != ENOENT) {
+			JANUS_LOG(LOG_ERR, "Error resolving path '%s'... %d (%s)\n",
+				path, errno, g_strerror(errno));
+			return TRUE;
+		}
+		/* The target doesn't exist yet: not all libc implementations (e.g., musl)
+		 * fill the buffer on failure, so resolve the closest existing parent instead */
+		char *parent = g_strdup(path);
+		resolved[0] = '\0';
+		while(resolved[0] == '\0') {
+			char *slash = strrchr(parent, '/');
+			if(slash == NULL || slash == parent) {
+				/* Nothing left to strip, resolve what remains */
+				if(slash == parent && parent[1] != '\0')
+					parent[1] = '\0';
+				if(realpath(slash == parent ? parent : ".", resolved) == NULL) {
+					g_free(parent);
+					return TRUE;
+				}
+				break;
+			}
+			*slash = '\0';
+			if(realpath(parent, resolved) == NULL && errno != ENOENT) {
+				g_free(parent);
+				return TRUE;
+			}
+		}
+		g_free(parent);
 	}
 	/* Traverse the list of protected folders to see if any match */
 	janus_mutex_lock(&pf_mutex);
