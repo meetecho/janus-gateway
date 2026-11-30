@@ -5,16 +5,16 @@ All notable changes to this project will be documented in this file.
 
 ## [v1.4.5] - 2026-11-30
 
-- [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](#3738)]
-- [**SEC**] Better check on protected folders on some libc (e.g., on musl) [[PR-3739](#3739)]
-- [**SEC**] Add a configurable limit on incoming message sizes for HTTP/WebSocket transports [[PR-3740](#3740)]
-- [**SEC**] Several fixes related to the management of recordings (reported by Wakefield) [[PR-3741](#3741)]
+- [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](https://github.com/meetecho/janus-gateway/pull/3738)]
+- [**SEC**] Better check on protected folders on some libc (e.g., on musl) [[PR-3739](https://github.com/meetecho/janus-gateway/pull/3739)]
+- [**SEC**] Add a configurable limit on incoming message sizes for HTTP/WebSocket transports [[PR-3740](https://github.com/meetecho/janus-gateway/pull/3740)]
+- [**SEC**] Several fixes related to the management of recordings (reported by Wakefield) [[PR-3741](https://github.com/meetecho/janus-gateway/pull/3741)]
 - Fixed small leak for incomplete PeerConnections
-- Updated function for H.265 keyframe detection [[Issue-3619](#3619)]
-- Fixed rare crash in VideoRoom (thanks @petarminchev!) [[PR-3731](#3731)]
-- Better management of REFER handles in the SIP plugin (thanks @alepacheco!) [[PR-3701](#3701)]
-- Better management of helper sessions in the SIP plugin (thanks @alvm!) [[PR-3732](#3732)]
-- Fixed broken incoming DTMF when using SRTP in the SIP plugin (thanks @nishat-06!) [[PR-3736](#3736)]
+- Updated function for H.265 keyframe detection [[Issue-3619](https://github.com/meetecho/janus-gateway/issues/3619)]
+- Fixed rare crash in VideoRoom (thanks @petarminchev!) [[PR-3731](https://github.com/meetecho/janus-gateway/pull/3731)]
+- Better management of REFER handles in the SIP plugin (thanks @alepacheco!) [[PR-3701](https://github.com/meetecho/janus-gateway/pull/3701)]
+- Better management of helper sessions in the SIP plugin (thanks @alvm!) [[PR-3732](https://github.com/meetecho/janus-gateway/pull/3732)]
+- Fixed broken incoming DTMF when using SRTP in the SIP plugin (thanks @nishat-06!) [[PR-3736](https://github.com/meetecho/janus-gateway/pull/3736)]
 - Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
 
 ## [v1.4.4] - 2026-11-23
