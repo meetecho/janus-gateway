@@ -24,6 +24,8 @@ general: {
 									# (default=false, since without a proxy in the middle this could be abused)
 	#mhd_connection_limit = 1020		# Open connections limit in libmicrohttpd (default=1020)
 	#mhd_debug = false					# Ask libmicrohttpd to write warning and error messages to stderr (default=false)
+
+	#max_msg_size = 1048576			# Limit on the size of incoming HTTP messages, in KB (default=1MB, 0=no limit)
 }
 
 # Janus can also expose an admin/monitor endpoint, to allow you to check
