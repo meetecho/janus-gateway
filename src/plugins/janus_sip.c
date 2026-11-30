@@ -757,12 +757,13 @@
  * (results are provided in events), while they're synchronous when sent
  * using the Admin API instead.
  *
- * Notice that, in general, all users can create and manage forwarders.
- * If you want to limit this functionality (and you probably do), you can
- * configure an admin \c admin_key in the plugin settings. When configured,
- * all RTP forwarding requests \b MUST include the correct \c admin_key
- * value in an "admin_key" property, independently of whether Janus or
- * Admin API are used for the request. An invalud or missing \c admin_key
+ * Notice that, in general, all users can create and manage forwarders
+ * or recordings. If you want to limit this functionality (and you
+ * probably do), you can configure an admin \c admin_key in the plugin
+ * settings. When configured, all recording and RTP forwarding requests
+ * \b MUST include the correct \c admin_key value in an "admin_key"
+ * property, independently of whether Janus or Admin API are used for
+ * the request. An invalud or missing \c admin_key
  * will result in the request to be rejected. This will allow you to
  * only allow trusted clients (e.g., a controlled application server)
  * to use that feature on behalf of users using some custom logic.
@@ -5680,6 +5681,18 @@ send_invite:
 			json_object_set_new(result, "event", json_string("hangingup"));
 		} else if(!strcasecmp(request_text, "recording")) {
 			/* Start or stop recording */
+			if(admin_key != NULL) {
+				/* An admin key was specified: make sure it was provided, and that it's valid */
+				JANUS_VALIDATE_JSON_OBJECT(root, adminkey_parameters,
+					error_code, error_cause, TRUE,
+					JANUS_SIP_ERROR_MISSING_ELEMENT, JANUS_SIP_ERROR_INVALID_ELEMENT);
+				if(error_code != 0)
+					goto error;
+				JANUS_CHECK_SECRET(admin_key, root, "admin_key", error_code, error_cause,
+					JANUS_SIP_ERROR_MISSING_ELEMENT, JANUS_SIP_ERROR_INVALID_ELEMENT, JANUS_SIP_ERROR_UNAUTHORIZED);
+				if(error_code != 0)
+					goto error;
+			}
 			if(!(session->status == janus_sip_call_status_inviting || /* Presume it makes sense to start recording with early media? */
 					session->status == janus_sip_call_status_progress ||
 					janus_sip_call_is_established(session))) {
