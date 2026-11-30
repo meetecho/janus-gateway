@@ -67,6 +67,16 @@
  * simulcasting, \c substream and \c temporal can be used to manually
  * pick which substream and/or temporal layer should be received back.
  *
+ * Notice that, in general, all users can start recordings for their sessions.
+ * If you want to limit this functionality (and you probably do), you can
+ * configure an admin \c admin_key in the plugin settings. When configured,
+ * all requests that include a change to the recording status \b MUST
+ * include the correct \c admin_key value in an "admin_key" property.
+ * An invalud or missing \c admin_key will result in the request to be
+ * rejected. This will allow you to only allow trusted clients (e.g., a
+ * controlled application server) to use that feature on behalf of users
+ * using some custom logic.
+
  * A JSEP offer can be sent along any request to negotiate a PeerConnection:
  * in that case, a JSEP answer will be provided with the asynchronous
  * response notification. Other requests (e.g., to dynamically manipulate
@@ -207,10 +217,14 @@ static struct janus_json_parameter request_parameters[] = {
 	{"min_delay", JSON_INTEGER, 0},
 	{"max_delay", JSON_INTEGER, 0},
 };
+static struct janus_json_parameter adminkey_parameters[] = {
+	{"admin_key", JSON_STRING, JANUS_JSON_PARAM_REQUIRED}
+};
 
 /* Useful stuff */
 static volatile gint initialized = 0, stopping = 0;
 static gboolean notify_events = TRUE;
+static char *admin_key = NULL;
 static janus_callbacks *gateway = NULL;
 static GThread *handler_thread;
 static void *janus_echotest_handler(void *data);
@@ -299,6 +313,8 @@ static void janus_echotest_message_free(janus_echotest_message *msg) {
 #define JANUS_ECHOTEST_ERROR_INVALID_JSON		412
 #define JANUS_ECHOTEST_ERROR_INVALID_ELEMENT	413
 #define JANUS_ECHOTEST_ERROR_INVALID_SDP		414
+#define JANUS_ECHOTEST_ERROR_MISSING_ELEMENT	415
+#define JANUS_ECHOTEST_ERROR_UNAUTHORIZED		416
 
 
 /* Plugin implementation */
@@ -326,6 +342,9 @@ int janus_echotest_init(janus_callbacks *callback, const char *config_path) {
 	if(config != NULL) {
 		janus_config_print(config);
 		janus_config_category *config_general = janus_config_get_create(config, NULL, janus_config_type_category, "general");
+		janus_config_item *item = janus_config_get(config, config_general, janus_config_type_item, "admin_key");
+		if(item != NULL && item->value != NULL)
+			admin_key = g_strdup(item->value);
 		janus_config_item *events = janus_config_get(config, config_general, janus_config_type_item, "events");
 		if(events != NULL && events->value != NULL)
 			notify_events = janus_is_true(events->value);
@@ -376,6 +395,7 @@ void janus_echotest_destroy(void) {
 
 	g_atomic_int_set(&initialized, 0);
 	g_atomic_int_set(&stopping, 0);
+	g_free(admin_key);
 	JANUS_LOG(LOG_INFO, "%s destroyed!\n", JANUS_ECHOTEST_NAME);
 }
 
@@ -954,6 +974,18 @@ static void *janus_echotest_handler(void *data) {
 		json_t *opusred = json_object_get(root, "opusred");
 		json_t *min_delay = json_object_get(root, "min_delay");
 		json_t *max_delay = json_object_get(root, "max_delay");
+		if(record && admin_key != NULL) {
+			/* An admin key was specified: make sure it was provided, and that it's valid */
+			JANUS_VALIDATE_JSON_OBJECT(root, adminkey_parameters,
+				error_code, error_cause, TRUE,
+				JANUS_ECHOTEST_ERROR_MISSING_ELEMENT, JANUS_ECHOTEST_ERROR_INVALID_ELEMENT);
+			if(error_code != 0)
+				goto error;
+			JANUS_CHECK_SECRET(admin_key, root, "admin_key", error_code, error_cause,
+				JANUS_ECHOTEST_ERROR_MISSING_ELEMENT, JANUS_ECHOTEST_ERROR_INVALID_ELEMENT, JANUS_ECHOTEST_ERROR_UNAUTHORIZED);
+			if(error_code != 0)
+				goto error;
+		}
 		/* Enforce request */
 		if(audio) {
 			session->audio_active = json_is_true(audio);

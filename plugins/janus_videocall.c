@@ -200,6 +200,16 @@
  * \c temporal can be used to manually pick which substream and/or temporal
  * layer should be received from the peer.
  *
+ * Notice that, in general, all users can start recordings for their sessions.
+ * If you want to limit this functionality (and you probably do), you can
+ * configure an admin \c admin_key in the plugin settings. When configured,
+ * all requests that include a change to the recording status \b MUST
+ * include the correct \c admin_key value in an "admin_key" property.
+ * An invalud or missing \c admin_key will result in the request to be
+ * rejected. This will allow you to only allow trusted clients (e.g., a
+ * controlled application server) to use that feature on behalf of users
+ * using some custom logic.
+
  * A successful request will result in a \c set event:
  *
 \verbatim
@@ -347,10 +357,14 @@ static struct janus_json_parameter set_parameters[] = {
 	{"filename", JSON_STRING, 0},
 	{"restart", JANUS_JSON_BOOL, 0}
 };
+static struct janus_json_parameter adminkey_parameters[] = {
+	{"admin_key", JSON_STRING, JANUS_JSON_PARAM_REQUIRED}
+};
 
 /* Useful stuff */
 static volatile gint initialized = 0, stopping = 0;
 static gboolean notify_events = TRUE;
+static char *admin_key = NULL;
 static janus_callbacks *gateway = NULL;
 static GThread *handler_thread;
 static void *janus_videocall_handler(void *data);
@@ -458,6 +472,7 @@ static void janus_videocall_message_free(janus_videocall_message *msg) {
 #define JANUS_VIDEOCALL_ERROR_NO_CALL				481
 #define JANUS_VIDEOCALL_ERROR_MISSING_SDP			482
 #define JANUS_VIDEOCALL_ERROR_INVALID_SDP			483
+#define JANUS_VIDEOCALL_ERROR_UNAUTHORIZED			484
 
 
 /* Plugin implementation */
@@ -485,6 +500,9 @@ int janus_videocall_init(janus_callbacks *callback, const char *config_path) {
 	if(config != NULL) {
 		janus_config_print(config);
 		janus_config_category *config_general = janus_config_get_create(config, NULL, janus_config_type_category, "general");
+		janus_config_item *item = janus_config_get(config, config_general, janus_config_type_item, "admin_key");
+		if(item != NULL && item->value != NULL)
+			admin_key = g_strdup(item->value);
 		janus_config_item *events = janus_config_get(config, config_general, janus_config_type_item, "events");
 		if(events != NULL && events->value != NULL)
 			notify_events = janus_is_true(events->value);
@@ -539,6 +557,7 @@ void janus_videocall_destroy(void) {
 	messages = NULL;
 	g_atomic_int_set(&initialized, 0);
 	g_atomic_int_set(&stopping, 0);
+	g_free(admin_key);
 	JANUS_LOG(LOG_INFO, "%s destroyed!\n", JANUS_VIDEOCALL_NAME);
 }
 
@@ -1447,6 +1466,18 @@ static void *janus_videocall_handler(void *data) {
 			json_t *recfile = json_object_get(root, "filename");
 			json_t *restart = json_object_get(root, "restart");
 			json_t *substream = json_object_get(root, "substream");
+			if(record && admin_key != NULL) {
+				/* An admin key was specified: make sure it was provided, and that it's valid */
+				JANUS_VALIDATE_JSON_OBJECT(root, adminkey_parameters,
+					error_code, error_cause, TRUE,
+					JANUS_VIDEOCALL_ERROR_MISSING_ELEMENT, JANUS_VIDEOCALL_ERROR_INVALID_ELEMENT);
+				if(error_code != 0)
+					goto error;
+				JANUS_CHECK_SECRET(admin_key, root, "admin_key", error_code, error_cause,
+					JANUS_VIDEOCALL_ERROR_MISSING_ELEMENT, JANUS_VIDEOCALL_ERROR_INVALID_ELEMENT, JANUS_VIDEOCALL_ERROR_UNAUTHORIZED);
+				if(error_code != 0)
+					goto error;
+			}
 			if(substream && (!json_is_integer(substream) || json_integer_value(substream) < 0 || json_integer_value(substream) > 2)) {
 				JANUS_LOG(LOG_ERR, "Invalid element (substream should be 0, 1 or 2)\n");
 				error_code = JANUS_VIDEOCALL_ERROR_INVALID_ELEMENT;

@@ -185,25 +185,34 @@ janus_recorder *janus_recorder_create_full(const char *dir, const char *codec, c
 		}
 	}
 	char newname[1024];
-	memset(newname, 0, 1024);
+	size_t nlen = sizeof(newname);
+	memset(newname, 0, nlen);
+	int s = 0;
 	if(rec_file == NULL) {
 		/* Choose a random username */
 		if(!rec_tempname) {
 			/* Use .mjr as an extension right away */
-			g_snprintf(newname, 1024, "janus-recording-%"SCNu32".mjr", janus_random_uint32());
+			s = g_snprintf(newname, nlen, "janus-recording-%"SCNu32".mjr", janus_random_uint32());
 		} else {
 			/* Append the temporary extension to .mjr, we'll rename when closing */
-			g_snprintf(newname, 1024, "janus-recording-%"SCNu32".mjr.%s", janus_random_uint32(), rec_tempext);
+			s = g_snprintf(newname, nlen, "janus-recording-%"SCNu32".mjr.%s", janus_random_uint32(), rec_tempext);
 		}
 	} else {
 		/* Just append the extension */
 		if(!rec_tempname) {
 			/* Use .mjr as an extension right away */
-			g_snprintf(newname, 1024, "%s.mjr", rec_file);
+			s = g_snprintf(newname, nlen, "%s.mjr", rec_file);
 		} else {
 			/* Append the temporary extension to .mjr, we'll rename when closing */
-			g_snprintf(newname, 1024, "%s.mjr.%s", rec_file, rec_tempext);
+			s = g_snprintf(newname, nlen, "%s.mjr.%s", rec_file, rec_tempext);
 		}
+	}
+	if(s >= (int)nlen) {
+		JANUS_LOG(LOG_ERR, "Filename too long\n");
+		janus_recorder_destroy(rc);
+		g_free(copy_for_parent);
+		g_free(copy_for_base);
+		return NULL;
 	}
 	/* Try opening the file now */
 	if(rec_dir == NULL) {
@@ -218,8 +227,16 @@ janus_recorder *janus_recorder_create_full(const char *dir, const char *codec, c
 		rc->file = fopen(newname, "wb");
 	} else {
 		char path[1024];
-		memset(path, 0, 1024);
-		g_snprintf(path, 1024, "%s/%s", rec_dir, newname);
+		size_t plen = sizeof(path);
+		memset(path, 0, plen);
+		s = g_snprintf(path, plen, "%s/%s", rec_dir, newname);
+		if(s >= (int)plen) {
+			JANUS_LOG(LOG_ERR, "Filename too long\n");
+			janus_recorder_destroy(rc);
+			g_free(copy_for_parent);
+			g_free(copy_for_base);
+			return NULL;
+		}
 		/* Make sure folder to save to is not protected */
 		if(janus_is_folder_protected(path)) {
 			JANUS_LOG(LOG_ERR, "Target recording path '%s' is in protected folder...\n", path);
