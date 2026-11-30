@@ -3,6 +3,19 @@
 All notable changes to this project will be documented in this file.
 
 
+## [v0.16.5] - 2026-11-30
+
+- [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](#3738)]
+- [**SEC**] Better check on protected folders on some libc (e.g., on musl) [[PR-3739](#3739)]
+- [**SEC**] Add a configurable limit on incoming message sizes for HTTP/WebSocket transports [[PR-3740](#3740)]
+- [**SEC**] Several fixes related to the management of recordings (reported by Wakefield) [[PR-3741](#3741)]
+- Fixed small leak for incomplete PeerConnections
+- Updated function for H.265 keyframe detection [[Issue-3619](#3619)]
+- Better management of REFER handles in the SIP plugin (thanks @alepacheco!) [[PR-3701](#3701)]
+- Better management of helper sessions in the SIP plugin (thanks @alvm!) [[PR-3732](#3732)]
+- Fixed broken incoming DTMF when using SRTP in the SIP plugin (thanks @nishat-06!) [[PR-3736](#3736)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+
 ## [v0.16.4] - 2026-11-23
 
 - Added new instructions for AI contributions
