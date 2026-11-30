@@ -113,6 +113,8 @@ janus_transport *create(void) {
 /* MHD uses this value as default */
 #define DEFAULT_CONNECTION_LIMIT (FD_SETSIZE-4)
 static unsigned int connection_limit = DEFAULT_CONNECTION_LIMIT;
+#define JANUS_HTTP_DEFAULT_MAX_MESSAGE_SIZE (1024 * 1024)
+static uint32_t max_msg_size = JANUS_HTTP_DEFAULT_MAX_MESSAGE_SIZE;
 
 /* Useful stuff */
 static gint initialized = 0, stopping = 0;
@@ -132,6 +134,7 @@ static struct janus_json_parameter request_parameters[] = {
 static struct janus_json_parameter configure_parameters[] = {
 	{"events", JANUS_JSON_BOOL, 0},
 	{"json", JSON_STRING, 0},
+	{"max_msg_size", JSON_INTEGER, JANUS_JSON_PARAM_POSITIVE},
 };
 /* Error codes (for the tweaking and queries via Admin API) */
 #define JANUS_HTTP_ERROR_INVALID_REQUEST		411
@@ -603,9 +606,8 @@ static struct MHD_Daemon *janus_http_create_daemon(gboolean admin, char *path,
 
 /* Static helper method to fill in the CORS headers */
 static void janus_http_add_cors_headers(janus_http_msg *msg, struct MHD_Response *response) {
-	if(msg == NULL || g_atomic_int_get(&msg->destroyed) || response == NULL)
+	if(response == NULL)
 		return;
-	janus_refcount_increase(&msg->ref);
 	MHD_add_response_header(response, "Access-Control-Allow-Origin", allow_origin ? allow_origin : "*");
 	if(allow_origin) {
 		/* We need these two headers as well, in case Access-Control-Allow-Origin is custom */
@@ -613,11 +615,14 @@ static void janus_http_add_cors_headers(janus_http_msg *msg, struct MHD_Response
 		MHD_add_response_header(response, "Vary", "Origin");
 	}
 	MHD_add_response_header(response, "Access-Control-Max-Age", "86400");
-	if(msg->acrm)
-		MHD_add_response_header(response, "Access-Control-Allow-Methods", msg->acrm);
-	if(msg->acrh)
-		MHD_add_response_header(response, "Access-Control-Allow-Headers", msg->acrh);
-	janus_refcount_decrease(&msg->ref);
+	if(msg != NULL && !g_atomic_int_get(&msg->destroyed)) {
+		janus_refcount_increase(&msg->ref);
+		if(msg->acrm)
+			MHD_add_response_header(response, "Access-Control-Allow-Methods", msg->acrm);
+		if(msg->acrh)
+			MHD_add_response_header(response, "Access-Control-Allow-Headers", msg->acrh);
+		janus_refcount_decrease(&msg->ref);
+	}
 }
 
 /* Static callback that we register to */
@@ -740,6 +745,12 @@ int janus_http_init(janus_transport_callbacks *callback, const char *config_path
 		item = janus_config_get(config, config_general, janus_config_type_item, "mhd_debug");
 		if(item && item->value && janus_is_true(item->value))
 			mhd_debug_flag = MHD_USE_DEBUG;
+		/* Check if there are limits on the size of incoming messages  */
+		item = janus_config_get(config, config_general, janus_config_type_item, "max_msg_size");
+		if(item && item->value && janus_string_to_uint32(item->value, &max_msg_size) < 0) {
+			JANUS_LOG(LOG_ERR, "Invalid max_msg_size (%s), falling back to default\n", item->value);
+			max_msg_size = JANUS_HTTP_DEFAULT_MAX_MESSAGE_SIZE;
+		}
 
 		/* Any ACL for either the Janus or Admin API? */
 		item = janus_config_get(config, config_general, janus_config_type_item, "acl");
@@ -1289,6 +1300,11 @@ json_t *janus_http_query_transport(json_t *request) {
 				json_array_append_new(notes, json_string("Ignored unsupported indentation format"));
 			}
 		}
+		json_t *limit = json_object_get(request, "max_msg_size");
+		if(limit != NULL) {
+			max_msg_size = json_integer_value(limit);
+			JANUS_LOG(LOG_INFO, "Updated HTTP transport max_msg_size: %"SCNu32"\n", max_msg_size);
+		}
 	} else if(!strcasecmp(request_text, "connections")) {
 		/* Return the number of active connections currently handled by the plugin */
 		json_object_set_new(response, "result", json_integer(200));
@@ -1402,6 +1418,24 @@ static janus_MHD_Result janus_http_handler(void *cls, struct MHD_Connection *con
 		firstround = 1;
 		JANUS_LOG(LOG_DBG, "Got a HTTP %s request on %s...\n", method, url);
 		JANUS_LOG(LOG_DBG, " ... Just parsing headers for now...\n");
+		/* Check the message limits, if configured */
+		if(max_msg_size > 0) {
+			const char *content_length = MHD_lookup_connection_value(connection,
+				MHD_HEADER_KIND, MHD_HTTP_HEADER_CONTENT_LENGTH);
+			if(content_length != NULL) {
+				char *end = NULL;
+				uint64_t len = g_ascii_strtoull(content_length, &end, 10);
+				if(end == content_length || *end != '\0' || len > max_msg_size) {
+					JANUS_LOG(LOG_ERR, "Rejected HTTP request with a Content-Length higher than the configured limit (%"SCNu64" > %"SCNu32" bytes)\n",
+						len, max_msg_size);
+					response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
+					janus_http_add_cors_headers(NULL, response);
+					ret = MHD_queue_response(connection, MHD_HTTP_REQUEST_ENTITY_TOO_LARGE, response);
+					MHD_destroy_response(response);
+					return ret;
+				}
+			}
+		}
 		msg = g_malloc0(sizeof(janus_http_msg));
 		msg->connection = connection;
 		janus_refcount_init(&msg->ref, janus_http_msg_free);
@@ -1524,6 +1558,13 @@ static janus_MHD_Result janus_http_handler(void *cls, struct MHD_Connection *con
 	if(!strcasecmp(method, "POST")) {
 		JANUS_LOG(LOG_HUGE, "Processing POST data (%s) (%zu bytes)...\n", msg->contenttype, *upload_data_size);
 		if(*upload_data_size != 0) {
+			/* Check the message limits, if configured */
+			if(max_msg_size > 0 && *upload_data_size > max_msg_size) {
+				JANUS_LOG(LOG_ERR, "Rejected HTTP request with an upload size higher than the configured limit (%zu > %"SCNu32" bytes)\n",
+					*upload_data_size, max_msg_size);
+				ret = MHD_NO;
+				goto done;
+			}
 			msg->payload = g_realloc(msg->payload, msg->len+*upload_data_size+1);
 			memcpy(msg->payload+msg->len, upload_data, *upload_data_size);
 			msg->len += *upload_data_size;
@@ -1826,6 +1867,24 @@ static janus_MHD_Result janus_http_admin_handler(void *cls, struct MHD_Connectio
 		firstround = 1;
 		JANUS_LOG(LOG_VERB, "Got an admin/monitor HTTP %s request on %s...\n", method, url);
 		JANUS_LOG(LOG_DBG, " ... Just parsing headers for now...\n");
+		/* Check the message limits, if configured */
+		if(max_msg_size > 0) {
+			const char *content_length = MHD_lookup_connection_value(connection,
+				MHD_HEADER_KIND, MHD_HTTP_HEADER_CONTENT_LENGTH);
+			if(content_length != NULL) {
+				char *end = NULL;
+				uint64_t len = g_ascii_strtoull(content_length, &end, 10);
+				if(end == content_length || *end != '\0' || len > max_msg_size) {
+					JANUS_LOG(LOG_ERR, "Rejected HTTP request with a Content-Length higher than the configured limit (%"SCNu64" > %"SCNu32" bytes)\n",
+						len, max_msg_size);
+					response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
+					janus_http_add_cors_headers(NULL, response);
+					ret = MHD_queue_response(connection, MHD_HTTP_REQUEST_ENTITY_TOO_LARGE, response);
+					MHD_destroy_response(response);
+					return ret;
+				}
+			}
+		}
 		msg = g_malloc0(sizeof(janus_http_msg));
 		msg->connection = connection;
 		janus_refcount_init(&msg->ref, janus_http_msg_free);
@@ -1948,6 +2007,13 @@ static janus_MHD_Result janus_http_admin_handler(void *cls, struct MHD_Connectio
 	if(!strcasecmp(method, "POST")) {
 		JANUS_LOG(LOG_HUGE, "Processing POST data (%s) (%zu bytes)...\n", msg->contenttype, *upload_data_size);
 		if(*upload_data_size != 0) {
+			/* Check the message limits, if configured */
+			if(max_msg_size > 0 && *upload_data_size > max_msg_size) {
+				JANUS_LOG(LOG_ERR, "Rejected HTTP request with an upload size higher than the configured limit (%zu > %"SCNu32" bytes)\n",
+					*upload_data_size, max_msg_size);
+				ret = MHD_NO;
+				goto done;
+			}
 			msg->payload = g_realloc(msg->payload, msg->len+*upload_data_size+1);
 			memcpy(msg->payload+msg->len, upload_data, *upload_data_size);
 			msg->len += *upload_data_size;
