@@ -1430,7 +1430,7 @@ static janus_MHD_Result janus_http_handler(void *cls, struct MHD_Connection *con
 						len, max_msg_size);
 					response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
 					janus_http_add_cors_headers(NULL, response);
-					ret = MHD_queue_response(connection, MHD_HTTP_REQUEST_ENTITY_TOO_LARGE, response);
+					ret = MHD_queue_response(connection, MHD_HTTP_CONTENT_TOO_LARGE, response);
 					MHD_destroy_response(response);
 					return ret;
 				}
@@ -1879,7 +1879,7 @@ static janus_MHD_Result janus_http_admin_handler(void *cls, struct MHD_Connectio
 						len, max_msg_size);
 					response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
 					janus_http_add_cors_headers(NULL, response);
-					ret = MHD_queue_response(connection, MHD_HTTP_REQUEST_ENTITY_TOO_LARGE, response);
+					ret = MHD_queue_response(connection, MHD_HTTP_CONTENT_TOO_LARGE, response);
 					MHD_destroy_response(response);
 					return ret;
 				}
