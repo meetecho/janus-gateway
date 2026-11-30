@@ -4499,6 +4499,7 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 				error_code, error_cause, TRUE,
 				JANUS_STREAMING_ERROR_MISSING_ELEMENT, JANUS_STREAMING_ERROR_INVALID_ELEMENT);
 			if(error_code != 0) {
+				janus_refcount_decrease(&mp->ref);
 				janus_mutex_unlock(&mountpoints_mutex);
 				goto prepare_response;
 			}
@@ -4506,6 +4507,7 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 			json_t *video = json_object_get(root, "video");
 			json_t *data = json_object_get(root, "data");
 			if(!audio && !video) {
+				janus_refcount_decrease(&mp->ref);
 				janus_mutex_unlock(&mountpoints_mutex);
 				JANUS_LOG(LOG_ERR, "Missing audio and/or video\n");
 				error_code = JANUS_STREAMING_ERROR_INVALID_REQUEST;
