@@ -193,8 +193,9 @@ int main(int argc, char *argv[]) {
     const u_char *buffer = NULL, *temp = NULL;
 	uint32_t count = 0, written = 0, pssrc = 0;
     int ret = 0;
-    size_t min_size = sizeof(pcap2mjr_ethernet_header) + sizeof(struct ip) +
-		sizeof(struct udphdr) + 12, pkt_size = 0;
+    size_t link_size = (link == DLT_EN10MB ? sizeof(pcap2mjr_ethernet_header) :
+		(link == DLT_LINUX_SLL ? sizeof(struct sll_header) : sizeof(struct sll2_header)));
+    size_t pkt_size = 0;
 	gboolean header_written = FALSE;
 	gint64 start_ts = 0, pkt_ts = 0;
     pcap2mjr_ethernet_header eth;
@@ -212,9 +213,10 @@ int main(int argc, char *argv[]) {
 			}
 			continue;
 		}
-		if(header->len < min_size) {
+		if(header->len < link_size) {
 			if(show_warnings) {
-				JANUS_LOG(LOG_WARN, "Packet too small (< %zu), skipping packet #%"SCNu32"\n", min_size, count);
+				JANUS_LOG(LOG_WARN, "Truncated link layer header (%u < %zu), skipping packet #%"SCNu32"\n",
+					header->len, link_size, count);
 			}
 			continue;
 		}
@@ -246,12 +248,24 @@ int main(int argc, char *argv[]) {
 		}
 		if(protocol == 0x0800) {
 			/* IPv4 */
+			if(pkt_size < sizeof(struct ip)) {
+				if(show_warnings) {
+					JANUS_LOG(LOG_WARN, "Truncated IPv4 header, skipping packet #%"SCNu32"\n", count);
+				}
+				continue;
+			}
 			memcpy(&v4, temp, sizeof(struct ip));
 			protocol = v4.ip_p;
 			temp += sizeof(struct ip);
 			pkt_size -= sizeof(struct ip);
 		} else if(protocol == 0x86DD) {
 			/* IPv6 */
+			if(pkt_size < sizeof(struct ip6_hdr)) {
+				if(show_warnings) {
+					JANUS_LOG(LOG_WARN, "Truncated IPv6 header, skipping packet #%"SCNu32"\n", count);
+				}
+				continue;
+			}
 			memcpy(&v6, temp, sizeof(struct ip6_hdr));
 			protocol = v6.ip6_ctlun.ip6_un1.ip6_un1_nxt;
 			temp += sizeof(struct ip6_hdr);
@@ -269,10 +283,17 @@ int main(int argc, char *argv[]) {
 			continue;
 		}
 		/* UDP */
+		if(pkt_size < sizeof(struct udphdr) + 12) {
+			if(show_warnings) {
+				JANUS_LOG(LOG_WARN, "Truncated UDP or RTP header, skipping packet #%"SCNu32"\n", count);
+			}
+			continue;
+		}
 		temp += sizeof(struct udphdr);
 		pkt_size -= sizeof(struct udphdr);
-		/* Make sure this is an RTP packet */
-		memcpy(&rtp, temp, sizeof(janus_pp_rtp_header));
+		/* Make sure this is an RTP packet: we only look at the fixed header,
+		 * since the struct also has room for the CSRC list we don't need */
+		memcpy(&rtp, temp, 12);
 		if(rtp.version != 2 || (rtp.type >= 64 && rtp.type < 96)) {
 			if(show_warnings) {
 				JANUS_LOG(LOG_WARN, "Not an RTP packet, skipping packet #%"SCNu32"\n", count);
