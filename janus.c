@@ -4279,8 +4279,21 @@ gboolean janus_plugin_auth_signature_contains(janus_plugin *plugin, const char *
 
 
 /* Main */
-gint main(int argc, char *argv[])
-{
+gint main(int argc, char *argv[]) {
+#if defined(__linux__)
+	{
+		/* Some libcs (musl: 128 KB) give new threads a stack too small for jansson's
+		 * 2048-level nesting limit. Raise the default, never lower it. */
+		pthread_attr_t attr;
+		size_t size = 0;
+		if(pthread_getattr_default_np(&attr) == 0) {
+			if(pthread_attr_getstacksize(&attr, &size) == 0 && size < 512 * 1024 &&
+					pthread_attr_setstacksize(&attr, 512 * 1024) == 0)
+				pthread_setattr_default_np(&attr);
+			pthread_attr_destroy(&attr);
+		}
+	}
+#endif
 	/* Core dumps may be disallowed by parent of this process; change that */
 	struct rlimit core_limits;
 	core_limits.rlim_cur = core_limits.rlim_max = RLIM_INFINITY;
