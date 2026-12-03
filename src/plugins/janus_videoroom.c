@@ -12763,10 +12763,19 @@ static void *janus_videoroom_handler(void *data) {
 				JANUS_LOG(LOG_VERB, "  >> %d (%s)\n", ret, janus_get_api_error(ret));
 				json_decref(event);
 				/* Take note of the fact we got our answer */
-				if(session->participant == NULL) {
+				if(session->participant == NULL || subscriber == NULL) {
 					/* Shouldn't happen? */
 					if(subscriber != NULL)
 						janus_refcount_decrease(&subscriber->ref);
+					if(session->participant != NULL && session->participant_type != janus_videoroom_p_type_subscriber) {
+						/* We shouldn't be here, publishers can only offer */
+						JANUS_LOG(LOG_ERR, "Only subscribers send answers\n");
+						error_code = JANUS_VIDEOROOM_ERROR_INVALID_SDP_TYPE;
+						g_snprintf(error_cause, 512, "Only subscribers send answers");
+						json_decref(event);
+						goto error;
+
+					}
 					janus_videoroom_message_free(msg);
 					continue;
 				}
