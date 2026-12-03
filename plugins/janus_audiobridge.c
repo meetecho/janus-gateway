@@ -9979,9 +9979,9 @@ static void janus_audiobridge_participant_denoise(janus_audiobridge_participant 
 				return;
 			}
 			if(participant->upsample_buffer == NULL)
-				participant->upsample_buffer = g_malloc(2 * OPUS_SAMPLES * sizeof(opus_int16));
+				participant->upsample_buffer = g_malloc(12 * OPUS_SAMPLES * sizeof(opus_int16));
 			if(participant->downsample_buffer == NULL)
-				participant->downsample_buffer = g_malloc(2 * OPUS_SAMPLES * sizeof(opus_int16));
+				participant->downsample_buffer = g_malloc(12 * OPUS_SAMPLES * sizeof(opus_int16));
 		}
 	}
 
