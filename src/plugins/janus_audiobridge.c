@@ -8233,6 +8233,7 @@ static void *janus_audiobridge_handler(void *data) {
 		} else if(!strcasecmp(request_text, "hangup")) {
 			janus_mutex_unlock(&sessions_mutex);
 			/* Get rid of an ongoing session */
+			msg_sdp = FALSE;
 			gateway->close_pc(session->handle);
 			event = json_object();
 			json_object_set_new(event, "audiobridge", json_string("hangingup"));
@@ -8333,6 +8334,14 @@ static void *janus_audiobridge_handler(void *data) {
 			json_decref(event);
 		} else {
 			if(msg_sdp) {
+				if(session->participant == NULL) {
+					/* Negotiating a session but no participant, give up */
+					json_decref(event);
+					JANUS_LOG(LOG_ERR, "Can't setup media (not in a room)\n");
+					error_code = JANUS_AUDIOBRIDGE_ERROR_NOT_JOINED;
+					g_snprintf(error_cause, 512, "Can't setup media (not in a room)");
+					goto error;
+				}
 				JANUS_LOG(LOG_VERB, "This is involving a negotiation (%s) as well:\n%s\n", msg_sdp_type, msg_sdp);
 			} else {
 				JANUS_LOG(LOG_VERB, "This is involving a negotiation: generating offer\n");
