@@ -3806,9 +3806,9 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 						json_t *dt = json_object_get(root, "datatype");
 						if(dt) {
 							const char *datatype = (const char *)json_string_value(dt);
-							if(!strcasecmp(datatype, "text"))
+							if(datatype != NULL && !strcasecmp(datatype, "text"))
 								textdata = TRUE;
-							else if(!strcasecmp(datatype, "binary"))
+							else if(datatype != NULL && !strcasecmp(datatype, "binary"))
 								textdata = FALSE;
 							else {
 								JANUS_LOG(LOG_ERR, "Invalid element (datatype can only be text or binary)\n");
@@ -4052,9 +4052,9 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 					json_t *dt = json_object_get(root, "datatype");
 					if(dt) {
 						const char *datatype = (const char *)json_string_value(dt);
-						if(!strcasecmp(datatype, "text"))
+						if(datatype != NULL && !strcasecmp(datatype, "text"))
 							textdata = TRUE;
-						else if(!strcasecmp(datatype, "binary"))
+						else if(datatype != NULL && !strcasecmp(datatype, "binary"))
 							textdata = FALSE;
 						else {
 							JANUS_LOG(LOG_ERR, "Invalid element (datatype can only be text or binary)\n");
