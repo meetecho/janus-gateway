@@ -41,6 +41,9 @@ typedef enum MHD_Result janus_MHD_Result;
 #else
 typedef int janus_MHD_Result;
 #endif
+#ifndef MHD_HTTP_CONTENT_TOO_LARGE
+#define MHD_HTTP_CONTENT_TOO_LARGE MHD_HTTP_PAYLOAD_TOO_LARGE
+#endif
 
 
 #include "../debug.h"
