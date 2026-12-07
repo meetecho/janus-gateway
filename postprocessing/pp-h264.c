@@ -140,27 +140,33 @@ int janus_pp_h264_create(char *destination, char *metadata, gboolean faststart, 
 	return 0;
 }
 
-/* Helpers to decode Exp-Golomb */
-static uint32_t janus_pp_h264_eg_getbit(uint8_t *base, uint32_t offset) {
+/* Helpers to decode Exp-Golomb ('blen' is how many bits 'base' holds) */
+static uint32_t janus_pp_h264_eg_getbit(uint8_t *base, uint32_t blen, uint32_t offset) {
+	if(offset >= blen)
+		return 0;
 	return ((*(base + (offset >> 0x3))) >> (0x7 - (offset & 0x7))) & 0x1;
 }
 
-static uint32_t janus_pp_h264_eg_decode(uint8_t *base, uint32_t *offset) {
+static uint32_t janus_pp_h264_eg_decode(uint8_t *base, uint32_t blen, uint32_t *offset) {
 	uint32_t zeros = 0;
-	while(janus_pp_h264_eg_getbit(base, (*offset)++) == 0)
+	while(*offset < blen && janus_pp_h264_eg_getbit(base, blen, (*offset)++) == 0)
 		zeros++;
+	if(zeros > 31)
+		return 0;
 	uint32_t res = 1 << zeros;
 	if(zeros > 0) {
 		int32_t i = 0;
 		for(i=zeros-1; i>=0; i--) {
-			res |= janus_pp_h264_eg_getbit(base, (*offset)++) << i;
+			res |= janus_pp_h264_eg_getbit(base, blen, (*offset)++) << i;
 		}
 	}
 	return res-1;
 }
 
 /* Helper to parse a SPS (only to get the video resolution) */
-static void janus_pp_h264_parse_sps(char *buffer, int *width, int *height) {
+static void janus_pp_h264_parse_sps(char *buffer, int len, int *width, int *height) {
+	if(len <= 4)
+		return;
 	/* Let's check if it's the right profile, first */
 	int index = 1;
 	int profile_idc = *(buffer+index);
@@ -170,65 +176,71 @@ static void janus_pp_h264_parse_sps(char *buffer, int *width, int *height) {
 	/* Then let's skip 2 bytes and evaluate/skip the rest */
 	index += 3;
 	uint32_t offset = 0;
+	uint32_t blen = (uint32_t)(len-index)*8;
 	uint8_t *base = (uint8_t *)(buffer+index);
 	/* Skip seq_parameter_set_id */
-	janus_pp_h264_eg_decode(base, &offset);
+	janus_pp_h264_eg_decode(base, blen, &offset);
 	if(profile_idc >= 100) {
 		/* Skip chroma_format_idc */
-		janus_pp_h264_eg_decode(base, &offset);
+		janus_pp_h264_eg_decode(base, blen, &offset);
 		/* Skip bit_depth_luma_minus8 */
-		janus_pp_h264_eg_decode(base, &offset);
+		janus_pp_h264_eg_decode(base, blen, &offset);
 		/* Skip bit_depth_chroma_minus8 */
-		janus_pp_h264_eg_decode(base, &offset);
+		janus_pp_h264_eg_decode(base, blen, &offset);
 		/* Skip qpprime_y_zero_transform_bypass_flag */
-		janus_pp_h264_eg_getbit(base, offset++);
+		janus_pp_h264_eg_getbit(base, blen, offset++);
 		/* Skip seq_scaling_matrix_present_flag */
-		janus_pp_h264_eg_getbit(base, offset++);
+		janus_pp_h264_eg_getbit(base, blen, offset++);
 	}
 	/* Skip log2_max_frame_num_minus4 */
-	janus_pp_h264_eg_decode(base, &offset);
+	janus_pp_h264_eg_decode(base, blen, &offset);
 	/* Evaluate pic_order_cnt_type */
-	int pic_order_cnt_type = janus_pp_h264_eg_decode(base, &offset);
+	int pic_order_cnt_type = janus_pp_h264_eg_decode(base, blen, &offset);
 	if(pic_order_cnt_type == 0) {
 		/* Skip log2_max_pic_order_cnt_lsb_minus4 */
-		janus_pp_h264_eg_decode(base, &offset);
+		janus_pp_h264_eg_decode(base, blen, &offset);
 	} else if(pic_order_cnt_type == 1) {
 		/* Skip delta_pic_order_always_zero_flag, offset_for_non_ref_pic,
 		 * offset_for_top_to_bottom_field and num_ref_frames_in_pic_order_cnt_cycle */
-		janus_pp_h264_eg_getbit(base, offset++);
-		janus_pp_h264_eg_decode(base, &offset);
-		janus_pp_h264_eg_decode(base, &offset);
-		int num_ref_frames_in_pic_order_cnt_cycle = janus_pp_h264_eg_decode(base, &offset);
+		janus_pp_h264_eg_getbit(base, blen, offset++);
+		janus_pp_h264_eg_decode(base, blen, &offset);
+		janus_pp_h264_eg_decode(base, blen, &offset);
+		int num_ref_frames_in_pic_order_cnt_cycle = janus_pp_h264_eg_decode(base, blen, &offset);
 		int i = 0;
 		for(i=0; i<num_ref_frames_in_pic_order_cnt_cycle; i++) {
-			janus_pp_h264_eg_decode(base, &offset);
+			janus_pp_h264_eg_decode(base, blen, &offset);
 		}
 	}
 	/* Skip max_num_ref_frames and gaps_in_frame_num_value_allowed_flag */
-	janus_pp_h264_eg_decode(base, &offset);
-	janus_pp_h264_eg_getbit(base, offset++);
+	janus_pp_h264_eg_decode(base, blen, &offset);
+	janus_pp_h264_eg_getbit(base, blen, offset++);
 	/* We need the following three values */
-	int pic_width_in_mbs_minus1 = janus_pp_h264_eg_decode(base, &offset);
-	int pic_height_in_map_units_minus1 = janus_pp_h264_eg_decode(base, &offset);
-	int frame_mbs_only_flag = janus_pp_h264_eg_getbit(base, offset++);
+	int pic_width_in_mbs_minus1 = janus_pp_h264_eg_decode(base, blen, &offset);
+	int pic_height_in_map_units_minus1 = janus_pp_h264_eg_decode(base, blen, &offset);
+	int frame_mbs_only_flag = janus_pp_h264_eg_getbit(base, blen, offset++);
 	if(!frame_mbs_only_flag) {
 		/* Skip mb_adaptive_frame_field_flag */
-		janus_pp_h264_eg_getbit(base, offset++);
+		janus_pp_h264_eg_getbit(base, blen, offset++);
 	}
 	/* Skip direct_8x8_inference_flag */
-	janus_pp_h264_eg_getbit(base, offset++);
+	janus_pp_h264_eg_getbit(base, blen, offset++);
 	/* We need the following value to evaluate offsets, if any */
-	int frame_cropping_flag = janus_pp_h264_eg_getbit(base, offset++);
+	int frame_cropping_flag = janus_pp_h264_eg_getbit(base, blen, offset++);
 	int frame_crop_left_offset = 0, frame_crop_right_offset = 0,
 		frame_crop_top_offset = 0, frame_crop_bottom_offset = 0;
 	if(frame_cropping_flag) {
-		frame_crop_left_offset = janus_pp_h264_eg_decode(base, &offset);
-		frame_crop_right_offset = janus_pp_h264_eg_decode(base, &offset);
-		frame_crop_top_offset = janus_pp_h264_eg_decode(base, &offset);
-		frame_crop_bottom_offset = janus_pp_h264_eg_decode(base, &offset);
+		frame_crop_left_offset = janus_pp_h264_eg_decode(base, blen, &offset);
+		frame_crop_right_offset = janus_pp_h264_eg_decode(base, blen, &offset);
+		frame_crop_top_offset = janus_pp_h264_eg_decode(base, blen, &offset);
+		frame_crop_bottom_offset = janus_pp_h264_eg_decode(base, blen, &offset);
 	}
 	/* Skip vui_parameters_present_flag */
-	janus_pp_h264_eg_getbit(base, offset++);
+	janus_pp_h264_eg_getbit(base, blen, offset++);
+	if(offset > blen) {
+		/* The SPS was truncated, so what we read above is not usable */
+		JANUS_LOG(LOG_WARN, "Truncated SPS, ignoring the resolution we parsed\n");
+		return;
+	}
 
 	/* We skipped what we didn't care about and got what we wanted, compute width/height */
 	if(width)
@@ -279,7 +291,7 @@ int janus_pp_h264_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *in
 			/* SPS, see if we can extract the width/height as well */
 			JANUS_LOG(LOG_VERB, "Parsing width/height\n");
 			int width = 0, height = 0;
-			janus_pp_h264_parse_sps(prebuffer, &width, &height);
+			janus_pp_h264_parse_sps(prebuffer, len, &width, &height);
 			if(width*height > max_width*max_height) {
 				max_width = width;
 				max_height = height;
@@ -317,7 +329,7 @@ int janus_pp_h264_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *in
 				if(nal == 7) {
 					JANUS_LOG(LOG_VERB, "Parsing width/height\n");
 					int width = 0, height = 0;
-					janus_pp_h264_parse_sps(buffer, &width, &height);
+					janus_pp_h264_parse_sps(buffer, psize, &width, &height);
 					if(width*height > max_width*max_height) {
 						max_width = width;
 						max_height = height;
