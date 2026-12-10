@@ -12772,7 +12772,6 @@ static void *janus_videoroom_handler(void *data) {
 						JANUS_LOG(LOG_ERR, "Only subscribers send answers\n");
 						error_code = JANUS_VIDEOROOM_ERROR_INVALID_SDP_TYPE;
 						g_snprintf(error_cause, 512, "Only subscribers send answers");
-						json_decref(event);
 						goto error;
 
 					}
