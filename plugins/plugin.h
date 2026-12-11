@@ -171,7 +171,7 @@ janus_plugin *create(void) {
  * Janus instance or it will crash.
  *
  */
-#define JANUS_PLUGIN_API_VERSION	20
+#define JANUS_PLUGIN_API_VERSION	21
 
 /*! \brief Initialization of all plugin properties to NULL
  *
@@ -587,7 +587,7 @@ struct janus_plugin_rtp {
 	/*! \brief The packet data */
 	char *buffer;
 	/*! \brief The packet length */
-	uint16_t length;
+	size_t length;
 	/*! \brief RTP extensions */
 	janus_plugin_rtp_extensions extensions;
 };
