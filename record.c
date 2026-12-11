@@ -358,6 +358,16 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 		janus_mutex_unlock_nodebug(&recorder->mutex);
 		return -5;
 	}
+	/* The frame length is saved to the .mjr file as a 16-bit value, so drop
+	 * the frame if it (plus the timing info we prepend to data frames)
+	 * wouldn't fit there: a truncated length desyncs the whole file */
+	size_t frame_len = length + (recorder->type == JANUS_RECORDER_DATA ? sizeof(gint64) : 0);
+	if(frame_len > UINT16_MAX) {
+		JANUS_LOG(LOG_WARN, "Frame too large to be saved in a .mjr file (%zu > %d bytes), dropping it\n",
+			frame_len, UINT16_MAX);
+		janus_mutex_unlock_nodebug(&recorder->mutex);
+		return -7;
+	}
 	gint64 now = janus_get_monotonic_time();
 	if(!g_atomic_int_get(&recorder->header)) {
 		/* Write info header as a JSON formatted info */
@@ -409,7 +419,16 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 			janus_mutex_unlock_nodebug(&recorder->mutex);
 			return -5;
 		}
-		uint16_t info_bytes = htons(strlen(info_text));
+		size_t info_len = strlen(info_text);
+		if(info_len > UINT16_MAX) {
+			/* The info header length is a 16-bit value as well */
+			JANUS_LOG(LOG_ERR, "Info header too large to be saved in a .mjr file (%zu > %d bytes)...\n",
+				info_len, UINT16_MAX);
+			free(info_text);
+			janus_mutex_unlock_nodebug(&recorder->mutex);
+			return -5;
+		}
+		uint16_t info_bytes = htons(info_len);
 		size_t res = fwrite(&info_bytes, sizeof(uint16_t), 1, recorder->file);
 		if(res != 1) {
 			JANUS_LOG(LOG_WARN, "Couldn't write size of JSON header in .mjr file (%zu != %zu, %s), expect issues post-processing\n",
@@ -438,7 +457,7 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 		JANUS_LOG(LOG_WARN, "Couldn't write frame timestamp in .mjr file (%zu != %zu, %s), expect issues post-processing\n",
 			res, sizeof(uint32_t), g_strerror(errno));
 	}
-	uint16_t header_bytes = htons(recorder->type == JANUS_RECORDER_DATA ? (length+sizeof(gint64)) : length);
+	uint16_t header_bytes = htons(frame_len);
 	res = fwrite(&header_bytes, sizeof(uint16_t), 1, recorder->file);
 	if(res != 1) {
 		JANUS_LOG(LOG_WARN, "Couldn't write size of frame in .mjr file (%zu != %zu, %s), expect issues post-processing\n",

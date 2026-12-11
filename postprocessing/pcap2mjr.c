@@ -312,6 +312,15 @@ int main(int argc, char *argv[]) {
 			}
 			continue;
 		}
+		if(pkt_size > UINT16_MAX) {
+			/* The frame length is saved to the .mjr file as a 16-bit value:
+			 * a truncated length would desync the whole file */
+			if(show_warnings) {
+				JANUS_LOG(LOG_WARN, "Packet too large for a .mjr frame (%zu > %d bytes), skipping packet #%"SCNu32"\n",
+					pkt_size, UINT16_MAX, count);
+			}
+			continue;
+		}
 		/* Save the packet, but first check if we've written the .mjr header already */
 		if(!header_written) {
 			/* Write info header as a JSON formatted info */
