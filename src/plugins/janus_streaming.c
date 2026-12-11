@@ -1995,6 +1995,11 @@ static void janus_streaming_rtcp_remb_send(janus_streaming_rtp_source *source, j
 static char *janus_streaming_parse_sprop(char *sprop, int *len) {
 	if(sprop == NULL || len == NULL)
 		return NULL;
+	size_t sprop_len = strlen(sprop);
+	if(sprop_len > 2000) {
+		JANUS_LOG(LOG_WARN, "sprop-parameter-sets too large (%zu bytes), ignoring\n", sprop_len);
+		return NULL;
+	}
 	char *sps = NULL;
 	if(strstr(sprop, ",")) {
 		char **parts = g_strsplit(sprop, ",", -1);
