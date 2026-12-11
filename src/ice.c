@@ -39,6 +39,8 @@
 #include "ip-utils.h"
 #include "events.h"
 
+#define JANUS_ICE_MAX_RTP_SIZE	1500
+
 /* STUN server/port, if any */
 static char *janus_stun_server = NULL;
 static uint16_t janus_stun_port = 0;
@@ -2592,7 +2594,7 @@ static void janus_ice_cb_nice_recv(NiceAgent *agent, guint stream_id, guint comp
 		return;
 	}
 	/* Not DTLS... RTP or RTCP? (http://tools.ietf.org/html/rfc5761#section-4) */
-	if(len > 1500) {
+	if(len > JANUS_ICE_MAX_RTP_SIZE) {
 		/* FIXME Is this overly strict? We're basically always going to be bound
 		 * by the MTU, are these scenarios where this might not need to be true?
 		 * As it is, this check helps protecting some assumptions in SIP/NoSIP plugins */
@@ -5125,6 +5127,14 @@ void janus_ice_relay_rtp(janus_ice_handle *handle, janus_plugin_rtp *packet) {
 	if(!handle || !handle->pc || handle->queued_packets == NULL || packet == NULL || packet->buffer == NULL ||
 			!janus_is_rtp(packet->buffer, packet->length))
 		return;
+	if(packet->length > JANUS_ICE_MAX_RTP_SIZE) {
+		/* FIXME Is this overly strict? We're basically always going to be bound
+		 * by the MTU, are these scenarios where this might not need to be true? AS
+		 * it is, this check helps protecting against RTP traffic originated by plugins */
+		g_atomic_int_inc(&handle->pc->too_large);
+		JANUS_LOG(LOG_DBG, "[%"SCNu64"] RTP/RTCP packet too large (%zu bytes)\n", handle->handle_id, packet->length);
+		return;
+	}
 	/* Queue this packet as it is (we'll prune/update/set extensions later) */
 	janus_ice_queued_packet *pkt = g_malloc(sizeof(janus_ice_queued_packet));
 	pkt->mindex = packet->mindex;
