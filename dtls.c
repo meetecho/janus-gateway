@@ -633,11 +633,10 @@ janus_dtls_srtp *janus_dtls_srtp_create(void *ice_component, janus_dtls_role rol
 	/* The role may change later, depending on the negotiation */
 	dtls->dtls_role = role;
 	/* https://code.google.com/p/chromium/issues/detail?id=406458
-	 * Specify an ECDH group for ECDHE ciphers, otherwise they cannot be
-	 * negotiated when acting as the server. Use NIST's P-256 which is
-	 * commonly supported.
+	 * Before OpenSSL 1.1.0 ECDHE needs an explicit group when acting as the
+	 * server. Newer versions and BoringSSL pick from their default groups.
 	 */
-#ifndef OPENSSL_VERSION_MAJOR
+#if JANUS_USE_OPENSSL_PRE_1_1_API && !defined(HAVE_BORINGSSL)
 	EC_KEY *ecdh = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
 	if(ecdh == NULL) {
 		JANUS_LOG(LOG_ERR, "[%"SCNu64"]   Error creating ECDH group! (%s)\n",
@@ -647,9 +646,6 @@ janus_dtls_srtp *janus_dtls_srtp_create(void *ice_component, janus_dtls_role rol
 	}
 	SSL_set_tmp_ecdh(dtls->ssl, ecdh);
 	EC_KEY_free(ecdh);
-#else
-	int grp_list[1] = { NID_X9_62_prime256v1 };
-	SSL_set1_groups(dtls->ssl, grp_list, 1);
 #endif
 #if defined(HAVE_BORINGSSL) && defined(SSL_GROUP_X25519_MLKEM768)
 	if(dtls_pqc_enabled) {
