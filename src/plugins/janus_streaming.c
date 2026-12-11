@@ -1995,6 +1995,11 @@ static void janus_streaming_rtcp_remb_send(janus_streaming_rtp_source *source, j
 static char *janus_streaming_parse_sprop(char *sprop, int *len) {
 	if(sprop == NULL || len == NULL)
 		return NULL;
+	size_t sprop_len = strlen(sprop);
+	if(sprop_len > 2000) {
+		JANUS_LOG(LOG_WARN, "sprop-parameter-sets too large (%zu bytes), ignoring\n", sprop_len);
+		return NULL;
+	}
 	char *sps = NULL;
 	if(strstr(sprop, ",")) {
 		char **parts = g_strsplit(sprop, ",", -1);
@@ -2400,6 +2405,11 @@ int janus_streaming_init(janus_callbacks *callback, const char *config_path) {
 								break;
 							}
 						}
+						if(vsps && vsps->value && strlen(vsps->value) > 2000) {
+							JANUS_LOG(LOG_ERR, "Can't add '%s' stream '%s', invalid h264sps value (too large)\n", type->value, cat->name);
+							failed = TRUE;
+							break;
+						}
 						/* Create the source stream */
 						janus_streaming_rtp_source_stream *stream = janus_streaming_create_rtp_source_stream(
 							cat->name, g_list_length(streams),
@@ -2608,6 +2618,11 @@ int janus_streaming_init(janus_callbacks *callback, const char *config_path) {
 							cl = cl->next;
 							continue;
 						}
+					}
+					if(vsps && vsps->value && strlen(vsps->value) > 2000) {
+						JANUS_LOG(LOG_ERR, "Can't add '%s' stream '%s', invalid h264sps value (too large)\n", type->value, cat->name);
+						cl = cl->next;
+						continue;
 					}
 					/* Create the individual streams */
 					if(doaudio) {
@@ -3759,6 +3774,16 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 					fmtp = (char *)json_string_value(jfmtp);
 					json_t *jsps = json_object_get(m, "h264sps");
 					sps = (char *)json_string_value(jsps);
+					if(sps && strlen(sps) > 2000) {
+						JANUS_LOG(LOG_ERR, "Can't add 'rtp' stream '%s', invalid h264sps value (too large)\n", (const char *)json_string_value(name));
+						error_code = JANUS_STREAMING_ERROR_CANT_CREATE;
+						g_snprintf(error_cause, 512, "Invalid h264sps value");
+						g_list_free_full(streams, (GDestroyNotify)(janus_streaming_rtp_source_stream_unref));
+						janus_mutex_lock(&mountpoints_mutex);
+						g_hash_table_remove(mountpoints_temp, string_ids ? (gpointer)mpid_str : (gpointer)&mpid);
+						janus_mutex_unlock(&mountpoints_mutex);
+						goto prepare_response;
+					}
 					json_t *jiface = json_object_get(m, "iface");
 					miface = (char *)json_string_value(jiface);
 					if(jiface) {
@@ -3971,6 +3996,15 @@ static json_t *janus_streaming_process_synchronous_request(janus_streaming_sessi
 					vfmtp = (char *)json_string_value(videofmtp);
 					json_t *h264sps = json_object_get(root, "h264sps");
 					vsps = (char *)json_string_value(h264sps);
+					if(vsps && strlen(vsps) > 2000) {
+						JANUS_LOG(LOG_ERR, "Can't add 'rtp' stream '%s', invalid h264sps value (too large)\n", (const char *)json_string_value(name));
+						error_code = JANUS_STREAMING_ERROR_CANT_CREATE;
+						g_snprintf(error_cause, 512, "Invalid h264sps value");
+						janus_mutex_lock(&mountpoints_mutex);
+						g_hash_table_remove(mountpoints_temp, string_ids ? (gpointer)mpid_str : (gpointer)&mpid);
+						janus_mutex_unlock(&mountpoints_mutex);
+						goto prepare_response;
+					}
 					json_t *vkf = json_object_get(root, "videobufferkf");
 					if(json_is_true(vkf)) {
 						JANUS_LOG(LOG_WARN, "The videobufferkf property has been deprecated, please refer to bufferkf_ms and/or bufferkf_bytes\n");
