@@ -51,13 +51,16 @@ admin: {
 # header. This works fine in most situations, except when we have to
 # respond to a credential request (withCredentials=true in the XHR). If
 # you need that, uncomment and set the 'allow_origin' below to specify
-# what must be returned in 'Access-Control-Allow-Origin'. More details:
+# one or more origins the transport will accept requests from. More details:
 # https://developer.mozilla.org/en-US/docs/Web/HTTP/Access_control_CORS
 # In case you want to enforce the Origin validation, rather than leave
 # it to browsers, you can set 'enforce_cors' to 'true' to have Janus
 # return a '403 Forbidden' for all requests that don't comply.
 cors: {
-	#allow_origin = "http://foo.example"
+	#allow_origin = (
+	#	"http://example",
+	#	"http://foo.example"
+	#)
 	#enforce_cors = true
 }
 
