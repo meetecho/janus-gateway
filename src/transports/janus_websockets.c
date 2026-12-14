@@ -1341,13 +1341,12 @@ static int janus_websockets_common_callback(
 				}
 #endif
 				/* WebSockets are not bound by CORS, but we can enforce this */
-				if(enforce_cors) {
-					if(strlen(origin) == 0 || g_hash_table_lookup(allow_origin, origin) == NULL) {
-						JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
-						return -1;
-					}
+				gboolean invalid_origin = (strlen(origin) == 0 || g_hash_table_lookup(allow_origin, origin) == NULL);
+				if(enforce_cors && invalid_origin) {
+					JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
+					return -1;
 				}
-				if(lws_add_http_header_by_name(wsi,
+				if(!invalid_origin && lws_add_http_header_by_name(wsi,
 						(unsigned char *)"Access-Control-Allow-Origin:",
 						(unsigned char *)origin, strlen(origin),
 						(unsigned char **)&args->p,

@@ -163,7 +163,7 @@ typedef struct janus_http_msg {
 	char *response;						/* The response from the core as a string */
 	size_t resplen;						/* Length of the response in octets */
 	GSource *timeout;					/* Timeout monitor, if any */
-	gboolean skip_acao;					/* Don't add the Access-Control-Allow-Origin header to the response */
+	gboolean invalid_origin;			/* Whether the provided origin is invalid */
 	volatile gint timeout_flag;			/* Whether a timeout hasn't fired yet */
 	volatile gint destroyed;			/* Whether this session has been destroyed */
 	janus_refcount ref;					/* Reference counter for this message */
@@ -612,7 +612,7 @@ static struct MHD_Daemon *janus_http_create_daemon(gboolean admin, char *path,
 static void janus_http_add_cors_headers(janus_http_msg *msg, struct MHD_Response *response) {
 	if(response == NULL)
 		return;
-	if(msg != NULL && !msg->skip_acao)
+	if(msg != NULL && !msg->invalid_origin)
 		MHD_add_response_header(response, "Access-Control-Allow-Origin", msg->acro ? msg->acro : "*");
 	if(allow_origin) {
 		/* We need these two headers as well, in case Access-Control-Allow-Origin is custom */
@@ -1511,14 +1511,17 @@ static janus_MHD_Result janus_http_handler(void *cls, struct MHD_Connection *con
 		ret = janus_http_return_error(ts, 0, NULL, JANUS_ERROR_TRANSPORT_SPECIFIC, "Unsupported method %s", method);
 		goto done;
 	}
-	if(firstround && enforce_cors && (msg->acro == NULL || g_hash_table_lookup(allow_origin, msg->acro) == NULL)) {
-		/* Got a request from the wrong origin and we're enforcing CORS with 403 errors */
-		response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
-		msg->skip_acao = TRUE;
-		janus_http_add_cors_headers(msg, response);
-		ret = MHD_queue_response(connection, MHD_HTTP_FORBIDDEN, response);
-		MHD_destroy_response(response);
-		return ret;
+	if(firstround && allow_origin && (msg->acro == NULL || g_hash_table_lookup(allow_origin, msg->acro) == NULL)) {
+		/* Got a request from the wrong origin */
+		msg->invalid_origin = TRUE;
+		if(enforce_cors) {
+		/* We're enforcing CORS ourselves, with 403 errors */
+			response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
+			janus_http_add_cors_headers(msg, response);
+			ret = MHD_queue_response(connection, MHD_HTTP_FORBIDDEN, response);
+			MHD_destroy_response(response);
+			return ret;
+		}
 	}
 	if(!strcasecmp(method, "OPTIONS")) {
 		response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
@@ -1961,14 +1964,17 @@ static janus_MHD_Result janus_http_admin_handler(void *cls, struct MHD_Connectio
 		ret = janus_http_return_error(ts, 0, NULL, JANUS_ERROR_TRANSPORT_SPECIFIC, "Unsupported method %s", method);
 		goto done;
 	}
-	if(firstround && enforce_cors && (msg->acro == NULL || g_hash_table_lookup(allow_origin, msg->acro) == NULL)) {
-		/* Got a request from the wrong origin and we're enforcing CORS with 403 errors */
-		response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
-		msg->skip_acao = TRUE;
-		janus_http_add_cors_headers(msg, response);
-		ret = MHD_queue_response(connection, MHD_HTTP_FORBIDDEN, response);
-		MHD_destroy_response(response);
-		return ret;
+	if(firstround && allow_origin && (msg->acro == NULL || g_hash_table_lookup(allow_origin, msg->acro) == NULL)) {
+		/* Got a request from the wrong origin */
+		msg->invalid_origin = TRUE;
+		if(enforce_cors) {
+		/* We're enforcing CORS ourselves, with 403 errors */
+			response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
+			janus_http_add_cors_headers(msg, response);
+			ret = MHD_queue_response(connection, MHD_HTTP_FORBIDDEN, response);
+			MHD_destroy_response(response);
+			return ret;
+		}
 	}
 	if(!strcasecmp(method, "OPTIONS")) {
 		response = MHD_create_response_from_buffer(0, NULL, MHD_RESPMEM_PERSISTENT);
