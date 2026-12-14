@@ -9502,8 +9502,11 @@ static void *janus_audiobridge_participant_thread(void *data) {
 					}
 #ifdef HAVE_RNNOISE
 					/* Check if we need to denoise this packet */
-					if(participant->denoise)
-						janus_audiobridge_participant_denoise(participant, (char *)pkt->data, pkt->length);
+					if(participant->denoise) {
+						/* For G.711, pkt->length is 320 but there are only 160 samples (8kHz, 20ms) */
+						int denoise_len = (participant->codec == JANUS_AUDIOCODEC_OPUS) ? pkt->length : 160;
+						janus_audiobridge_participant_denoise(participant, (char *)pkt->data, denoise_len);
+					}
 #endif
 					/* Get rid of the buffered packet */
 					janus_audiobridge_buffer_packet_destroy(bpkt);
