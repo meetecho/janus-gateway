@@ -329,8 +329,8 @@ static char *janus_websockets_get_interface_name(const char *ip) {
 	return NULL;
 }
 
-/* Custom Access-Control-Allow-Origin value, if specified */
-static char *allow_origin = NULL;
+/* Accepted origins, if specified */
+static GHashTable *allow_origin = NULL;
 static gboolean enforce_cors = FALSE;
 
 /* WebSockets ACL list for both Janus and Admin API */
@@ -700,8 +700,29 @@ int janus_websockets_init(janus_transport_callbacks *callback, const char *confi
 		/* Any custom value for the Access-Control-Allow-Origin header? */
 		item = janus_config_get(config, config_cors, janus_config_type_item, "allow_origin");
 		if(item && item->value) {
-			allow_origin = g_strdup(item->value);
-			JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", allow_origin);
+			/* Legacy syntax: allow_origin is an array, now */
+			JANUS_LOG(LOG_WARN, "Deprecated syntax: allow_origin is an array now, update the .jcfg file\n");
+			allow_origin = g_hash_table_new_full(g_str_hash, g_str_equal, (GDestroyNotify)g_free, NULL);
+			g_hash_table_insert(allow_origin, g_strdup(item->value), GUINT_TO_POINTER(1));
+			JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", item->value);
+		} else {
+			item = janus_config_get(config, config_cors, janus_config_type_array, "allow_origin");
+			if(item != NULL) {
+				GList *ol = item->list;
+				while(ol) {
+					janus_config_item *m = (janus_config_item *)ol->data;
+					if(m == NULL || m->type != janus_config_type_item || m->value == NULL) {
+						JANUS_LOG(LOG_WARN, "  -- Invalid allow_origin item (not a string?), skipping...\n");
+						ol = ol->next;
+						continue;
+					}
+					if(allow_origin == NULL)
+						allow_origin = g_hash_table_new_full(g_str_hash, g_str_equal, (GDestroyNotify)g_free, NULL);
+					g_hash_table_insert(allow_origin, g_strdup(m->value), GUINT_TO_POINTER(1));
+					JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", m->value);
+					ol = ol->next;
+				}
+			}
 		}
 		if(allow_origin != NULL) {
 			item = janus_config_get(config, config_cors, janus_config_type_item, "enforce_cors");
@@ -849,6 +870,9 @@ void janus_websockets_destroy(void) {
 	janus_mutex_unlock(&writable_mutex);
 #endif
 
+	if(allow_origin)
+		g_hash_table_unref(allow_origin);
+	allow_origin = NULL;
 	g_list_free_full(janus_websockets_access_list, (GDestroyNotify)g_free);
 	g_list_free_full(janus_websockets_admin_access_list, (GDestroyNotify)g_free);
 
@@ -1284,12 +1308,6 @@ static int janus_websockets_common_callback(
 					return 1;
 			} else {
 				/* Return the configured origin in the header */
-				if(lws_add_http_header_by_name(wsi,
-						(unsigned char *)"Access-Control-Allow-Origin:",
-						(unsigned char *)allow_origin, strlen(allow_origin),
-						(unsigned char **)&args->p,
-						(unsigned char *)args->p + args->max_len))
-					return 1;
 				char origin[256], headers[256], methods[256];
 				origin[0] = '\0';
 				headers[0] = '\0';
@@ -1322,12 +1340,17 @@ static int janus_websockets_common_callback(
 				}
 #endif
 				/* WebSockets are not bound by CORS, but we can enforce this */
-				if(enforce_cors) {
-					if(strlen(origin) == 0 || strstr(origin, allow_origin) != origin) {
-						JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
-						return -1;
-					}
+				gboolean invalid_origin = (strlen(origin) == 0 || g_hash_table_lookup(allow_origin, origin) == NULL);
+				if(enforce_cors && invalid_origin) {
+					JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
+					return -1;
 				}
+				if(!invalid_origin && lws_add_http_header_by_name(wsi,
+						(unsigned char *)"Access-Control-Allow-Origin:",
+						(unsigned char *)origin, strlen(origin),
+						(unsigned char **)&args->p,
+						(unsigned char *)args->p + args->max_len))
+					return 1;
 			}
 			return 0;
 		}
