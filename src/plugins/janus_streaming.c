@@ -8368,13 +8368,19 @@ static int janus_streaming_rtsp_parse_sdp(const char *buffer, const char *name, 
 		JANUS_LOG(LOG_VERB, "[%s] no media %s...\n", name, media);
 		return -1;
 	}
-	sscanf(m, "m=%*s %*d %*s %d", pt);
+	if(sscanf(m, "m=%*s %*d %*s %d", pt) != 1) {
+		JANUS_LOG(LOG_ERR, "[%s] no payload type for media %s...\n", name, media);
+		return -1;
+	}
 	const char *s = strstr(m, "a=control:");
 	if(s == NULL) {
 		JANUS_LOG(LOG_ERR, "[%s] no control for %s...\n", name, media);
 		return -1;
 	}
-	sscanf(s, "a=control:%2047s", control);
+	if(sscanf(s, "a=control:%2047s", control) != 1) {
+		JANUS_LOG(LOG_ERR, "[%s] cannot parse %s control...\n", name, media);
+		return -1;
+	}
 	const char *r = strstr(m, "a=rtpmap:");
 	if(r != NULL) {
 		if(sscanf(r, "a=rtpmap:%*d%*[ ]%2047[^\r\n]s", rtpmap) != 1) {
@@ -8412,10 +8418,10 @@ static int janus_streaming_rtsp_parse_sdp(const char *buffer, const char *name, 
 		/* No m-line c= attribute? try in the whole SDP */
 		c = (char *)strstr(buffer, "c=IN IP4");
 	}
-	char ip[256];
 	in_addr_t mcast = INADDR_ANY;
 	if(c != NULL) {
-		if(sscanf(c, "c=IN IP4 %255[^/]", ip) != 0) {
+		char ip[256];
+		if(sscanf(c, "c=IN IP4 %255[^/]", ip) == 1) {
 			memcpy(host, ip, sizeof(ip));
 			c = (char *)strstr(host, "\r\n");
 			if(c)
