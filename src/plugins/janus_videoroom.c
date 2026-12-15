@@ -12924,7 +12924,6 @@ static void *janus_videoroom_handler(void *data) {
 						g_atomic_int_set(&participant->session->starting, 0);
 					janus_refcount_decrease(&videoroom->ref);
 					janus_refcount_decrease(&participant->ref);
-					json_decref(event);
 					JANUS_LOG(LOG_ERR, "Error parsing offer: %s\n", error_str);
 					error_code = JANUS_VIDEOROOM_ERROR_INVALID_SDP;
 					g_snprintf(error_cause, 512, "Error parsing offer: %s", error_str);
