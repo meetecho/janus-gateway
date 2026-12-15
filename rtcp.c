@@ -263,11 +263,12 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 	data += 8;
 	uint16_t psc = status_count;
 	uint16_t chunk = 0;
-	uint8_t t = 0, ss = 0, s = 0, length = 0;
+	uint8_t t = 0, ss = 0, s = 0;
+	uint16_t length = 0;
 	/* Iterate on all packet chunks */
 	JANUS_LOG(LOG_HUGE, "[TWCC] Chunks:\n");
 	uint16_t num = 0;
-	GList *list = NULL;
+	uint8_t *statuses = g_malloc(status_count);
 	while(psc > 0 && total > 1) {
 		num++;
 		memcpy(&chunk, data, sizeof(uint16_t));
@@ -277,10 +278,10 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 			/* Run length */
 			s = (chunk & 0x6000) >> 13;
 			length = (chunk & 0x1FFF);
-			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=run-length, s=%s, l=%"SCNu8"\n", num,
+			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=run-length, s=%s, l=%"SCNu16"\n", num,
 				janus_rtp_packet_status_description(s), length);
 			while(length > 0 && psc > 0) {
-				list = g_list_prepend(list, GUINT_TO_POINTER(s));
+				statuses[status_count-psc] = s;
 				length--;
 				psc--;
 			}
@@ -288,14 +289,14 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 			/* Status vector */
 			ss = (chunk & 0x4000) >> 14;
 			length = (ss ? 7 : 14);
-			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=status-vector, ss=%ss, l=%"SCNu8"\n", num,
+			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=status-vector, ss=%ss, l=%"SCNu16"\n", num,
 				ss ? "2-bit" : "bit", length);
 			while(length > 0 && psc > 0) {
 				if(!ss)
 					s = (chunk & (1 << (length-1))) ? janus_rtp_packet_status_smalldelta : janus_rtp_packet_status_notreceived;
 				else
 					s = (chunk & (3 << (2*length-2))) >> (2*length-2);
-				list = g_list_prepend(list, GUINT_TO_POINTER(s));
+				statuses[status_count-psc] = s;
 				length--;
 				psc--;
 			}
@@ -305,20 +306,18 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 	}
 	if(psc > 0) {
 		/* Incomplete feedback? Drop... */
-		g_list_free(list);
+		g_free(statuses);
 		return;
 	}
-	list = g_list_reverse(list);
 	/* Iterate on all recv deltas */
-	JANUS_LOG(LOG_HUGE, "[TWCC] Recv Deltas (%d/%"SCNu16"):\n", g_list_length(list), status_count);
+	JANUS_LOG(LOG_HUGE, "[TWCC] Recv Deltas (%"SCNu16"):\n", status_count);
 	num = 0;
 	uint16_t delta = 0;
 	uint32_t delta_us = 0;
-	GList *iter = list;
-	while(iter != NULL && total > 0) {
+	while(num < status_count && total > 0) {
+		s = statuses[num];
 		num++;
 		delta = 0;
-		s = GPOINTER_TO_UINT(iter->data);
 		if(s == janus_rtp_packet_status_smalldelta) {
 			/* Small delta = 1 byte */
 			delta = *data;
@@ -337,10 +336,9 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 		/* Print summary */
 		JANUS_LOG(LOG_HUGE, "  [%02"SCNu16"][%"SCNu16"] %s (%"SCNu32"us)\n", num, (uint16_t)(base_seq+num-1),
 			janus_rtp_packet_status_description(s), delta_us);
-		iter = iter->next;
 	}
 	/* TODO Update the context with the feedback we got */
-	g_list_free(list);
+	g_free(statuses);
 }
 
 /* Link quality estimate filter coefficient */
