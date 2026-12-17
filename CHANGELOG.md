@@ -3,6 +3,23 @@
 All notable changes to this project will be documented in this file.
 
 
+## [v1.4.6] - 2026-12-17
+
+- [**SEC**] Fixed VideoRoom crash when handling unexpected SDPs (reported by @immanuwell and @Be33eD) [[PR-3744](https://github.com/meetecho/janus-gateway/pull/3744)]
+- [**SEC**] Fixed AudioBridge crash when processing unusual hangups (reported by @Be33eD) [[PR-3745](https://github.com/meetecho/janus-gateway/pull/3745)]
+- [**SEC**] Added missing NULL check in Streaming plugin (reported by @LH-GWAN) [[PR-3746](https://github.com/meetecho/janus-gateway/pull/3746)]
+- [**SEC**] Make resampling buffers for RNNoise in AudioBridge always large enough (reported by @D7EAD) [[PR-3747](https://github.com/meetecho/janus-gateway/pull/3747)]
+- [**SEC**] Add some limitations to the size of RTP packets plugins can send (reported by @fizzbeom) [[PR-3576](https://github.com/meetecho/janus-gateway/pull/3756)]
+- [**SEC**] Allow configuration of multiple Origins in HTTP and WebSocket transport plugins [[PR-3757](https://github.com/meetecho/janus-gateway/pull/3757)]
+- Fixed default groups used in DTLS (thanks @fippo!) [[PR-3749](https://github.com/meetecho/janus-gateway/pull/3749)]
+- Sped up TWCC feedback parsing (thanks @fippo!) [[PR-3755](https://github.com/meetecho/janus-gateway/pull/3755)]
+- Reject .mjr frames that don't fit the 16-bit length field (thanks @nishat-06!) [[PR-3754](https://github.com/meetecho/janus-gateway/pull/3754)]
+- Add more checks to validate SDP before processing it [[PR-3760](https://github.com/meetecho/janus-gateway/pull/3760)]
+- Fixed potential crash in VideoRoom (thanks @petarminchev!) [[PR-3742](https://github.com/meetecho/janus-gateway/pull/3742)]
+- Fixed denoising in AudioBridge when using G.711 [[Issue-3750](https://github.com/meetecho/janus-gateway/issues/3750)]
+- Fix RTSP SDP parsing in the Streaming plugin [[PR-3759](https://github.com/meetecho/janus-gateway/pull/3759)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+-
 ## [v1.4.5] - 2026-11-30
 
 - [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](https://github.com/meetecho/janus-gateway/pull/3738)]
