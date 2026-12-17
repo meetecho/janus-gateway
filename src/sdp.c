@@ -31,7 +31,7 @@
 
 /* Pre-parse SDP: is this SDP valid? how many audio/video lines? any features to take into account? */
 janus_sdp *janus_sdp_preparse(void *ice_handle, const char *jsep_sdp, char *error_str, size_t errlen,
-		janus_dtls_role *dtls_role, int *audio, int *video, int *data) {
+		gboolean webrtc, janus_dtls_role *dtls_role, int *audio, int *video, int *data) {
 	if(!ice_handle || !jsep_sdp) {
 		JANUS_LOG(LOG_ERR, "  Can't preparse, invalid arguments\n");
 		return NULL;
@@ -43,13 +43,18 @@ janus_sdp *janus_sdp_preparse(void *ice_handle, const char *jsep_sdp, char *erro
 		/* Invalid SDP */
 		return NULL;
 	}
-	gboolean dtls_role_found = FALSE;
+	gboolean dtls_role_found = FALSE, has_fingerprint = FALSE, has_ufrag = FALSE, has_pwd = FALSE;
 	if(dtls_role) {
 		/* We're interested in checking which role was advertised, traverse global attributes too */
 		GList *tempA = parsed_sdp->attributes;
 		while(tempA) {
 			janus_sdp_attribute *a = (janus_sdp_attribute *)tempA->data;
-			if(a->name && !strcasecmp(a->name, "setup")) {
+			if(a->name == NULL) {
+				JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid attribute (no name)\n", handle->handle_id);
+				janus_sdp_destroy(parsed_sdp);
+				return NULL;
+			}
+			if(webrtc && !strcasecmp(a->name, "setup")) {
 				if(a->value == NULL) {
 					JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid setup attribute (no value)\n", handle->handle_id);
 					janus_sdp_destroy(parsed_sdp);
@@ -57,16 +62,44 @@ janus_sdp *janus_sdp_preparse(void *ice_handle, const char *jsep_sdp, char *erro
 				}
 				if(!strcasecmp(a->value, "actpass")) {
 					JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'actpass' DTLS role, we'll be a DTLS client\n", handle->handle_id);
-					*dtls_role = JANUS_DTLS_ROLE_ACTPASS;
+					if(dtls_role)
+						*dtls_role = JANUS_DTLS_ROLE_ACTPASS;
 				} else if(!strcasecmp(a->value, "passive")) {
 					JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'passive' DTLS role, we'll be a DTLS client\n", handle->handle_id);
-					*dtls_role = JANUS_DTLS_ROLE_SERVER;
+					if(dtls_role)
+						*dtls_role = JANUS_DTLS_ROLE_SERVER;
 				} else if(!strcasecmp(a->value, "active")) {
 					JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'active' DTLS role, we'll be a DTLS server\n", handle->handle_id);
-					*dtls_role = JANUS_DTLS_ROLE_CLIENT;
+					if(dtls_role)
+						*dtls_role = JANUS_DTLS_ROLE_CLIENT;
 				}
 				dtls_role_found = TRUE;
-				break;
+			} else if(webrtc && !strcasecmp(a->name, "fingerprint")) {
+				if(a->value == NULL) {
+					JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid fingerprint attribute (no value)\n", handle->handle_id);
+					janus_sdp_destroy(parsed_sdp);
+					return NULL;
+				}
+				if(strncasecmp(a->value, "sha-256 ", strlen("sha-256 ")) && strncasecmp(a->value, "sha-1 ", strlen("sha-1 "))) {
+					JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid fingerprint (unsupported hash)\n", handle->handle_id);
+					janus_sdp_destroy(parsed_sdp);
+					return NULL;
+				}
+				has_fingerprint = TRUE;
+			} else if(webrtc && !strcasecmp(a->name, "ice-ufrag")) {
+				if(a->value == NULL) {
+					JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid ice-ufrag attribute (no value)\n", handle->handle_id);
+					janus_sdp_destroy(parsed_sdp);
+					return NULL;
+				}
+				has_ufrag = TRUE;
+			} else if(webrtc && !strcasecmp(a->name, "ice-pwd")) {
+				if(a->value == NULL) {
+					JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid ice-pwd attribute (no value)\n", handle->handle_id);
+					janus_sdp_destroy(parsed_sdp);
+					return NULL;
+				}
+				has_pwd = TRUE;
 			}
 			tempA = tempA->next;
 		}
@@ -107,7 +140,46 @@ janus_sdp *janus_sdp_preparse(void *ice_handle, const char *jsep_sdp, char *erro
 							return NULL;
 						}
 					}
-				} else if(dtls_role && !dtls_role_found && !strcasecmp(a->name, "setup")) {
+				} else if(!strcasecmp(a->name, "msid")) {
+					/* Found msid attribute */
+					if(a->value == NULL) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid msid attribute (no value)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					char msid[65], mstid[65];
+					msid[0] = '\0';
+					mstid[0] = '\0';
+					if(sscanf(a->value, "%64s %64s", msid, mstid) != 2) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid msid on m-line #%d\n",
+							handle->handle_id, m->index);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+				} else if(!strcasecmp(a->name, "rtpmap")) {
+					if(a->value == NULL) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid rtpmap (no value)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					int ptype = atoi(a->value);
+					if(ptype < 0 || ptype > 127) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid payload type in rtpmap (%d)\n", handle->handle_id, ptype);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					char *cr = strchr(a->value, '/');
+					uint32_t clock_rate = 0;
+					if(cr != NULL) {
+						cr++;
+						(void)janus_string_to_uint32(cr, &clock_rate);
+					}
+					if(clock_rate == 0) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid clock rate in rtpmap (%d)\n", handle->handle_id, clock_rate);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+				} else if(webrtc && !strcasecmp(a->name, "setup")) {
 					if(a->value == NULL) {
 						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid setup attribute (no value)\n", handle->handle_id);
 						janus_sdp_destroy(parsed_sdp);
@@ -115,18 +187,57 @@ janus_sdp *janus_sdp_preparse(void *ice_handle, const char *jsep_sdp, char *erro
 					}
 					if(!strcasecmp(a->value, "actpass")) {
 						JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'actpass' DTLS role, we'll be a DTLS client\n", handle->handle_id);
-						*dtls_role = JANUS_DTLS_ROLE_ACTPASS;
+						if(dtls_role && !dtls_role_found)
+							*dtls_role = JANUS_DTLS_ROLE_ACTPASS;
 					} else if(!strcasecmp(a->value, "passive")) {
 						JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'passive' DTLS role, we'll be a DTLS client\n", handle->handle_id);
-						*dtls_role = JANUS_DTLS_ROLE_SERVER;
+						if(dtls_role && !dtls_role_found)
+							*dtls_role = JANUS_DTLS_ROLE_SERVER;
 					} else if(!strcasecmp(a->value, "active")) {
 						JANUS_LOG(LOG_VERB, "[%"SCNu64"] Peer advertised 'active' DTLS role, we'll be a DTLS server\n", handle->handle_id);
-						*dtls_role = JANUS_DTLS_ROLE_CLIENT;
+						if(dtls_role && !dtls_role_found)
+							*dtls_role = JANUS_DTLS_ROLE_CLIENT;
 					}
 					dtls_role_found = TRUE;
+				} else if(webrtc && !strcasecmp(a->name, "fingerprint")) {
+					if(a->value == NULL) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid fingerprint attribute (no value)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					if(strncasecmp(a->value, "sha-256 ", strlen("sha-256 ")) && strncasecmp(a->value, "sha-1 ", strlen("sha-1 "))) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid fingerprint (unsupported hash)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					has_fingerprint = TRUE;
+				} else if(webrtc && !strcasecmp(a->name, "ice-ufrag")) {
+					if(a->value == NULL) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid ice-ufrag attribute (no value)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					has_ufrag = TRUE;
+				} else if(webrtc && !strcasecmp(a->name, "ice-pwd")) {
+					if(a->value == NULL) {
+						JANUS_LOG(LOG_ERR, "[%"SCNu64"] Invalid ice-pwd attribute (no value)\n", handle->handle_id);
+						janus_sdp_destroy(parsed_sdp);
+						return NULL;
+					}
+					has_pwd = TRUE;
 				}
 			}
 			tempA = tempA->next;
+		}
+		/* Make sure we have all we need */
+		if(m->index == 0 && webrtc && (!has_ufrag || !has_pwd ||
+				(janus_is_webrtc_encryption_enabled() && (!dtls_role_found || !has_fingerprint)))) {
+			/* Missing mandatory information, failure... */
+			JANUS_LOG(LOG_ERR, "[%"SCNu64"] SDP missing mandatory information\n", handle->handle_id);
+			JANUS_LOG(LOG_ERR, "[%"SCNu64"] %d, %d, %d, %d, %d\n", handle->handle_id,
+				has_ufrag, has_pwd, janus_is_webrtc_encryption_enabled(), dtls_role_found, has_fingerprint);
+			janus_sdp_destroy(parsed_sdp);
+			return NULL;
 		}
 		/* If the m-line is disabled don't actually increase the count */
 		if(m->port == 0) {

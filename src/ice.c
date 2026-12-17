@@ -5028,7 +5028,7 @@ static gboolean janus_ice_outgoing_traffic_handle(janus_ice_handle *handle, janu
 								int pt = header->type;
 								uint32_t clock_rate = medium->clock_rates ?
 									GPOINTER_TO_UINT(g_hash_table_lookup(medium->clock_rates, GINT_TO_POINTER(pt))) : 48000;
-								if(rtcp_ctx->tb != clock_rate)
+								if(clock_rate > 0 && rtcp_ctx->tb != clock_rate)
 									rtcp_ctx->tb = clock_rate;
 							}
 						}
