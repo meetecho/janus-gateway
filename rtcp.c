@@ -882,6 +882,8 @@ int janus_rtcp_process_incoming_rtp(janus_rtcp_context *ctx, char *packet, int l
 		GPOINTER_TO_UINT(g_hash_table_lookup(clock_rates, GINT_TO_POINTER(pt))) : 0;
 	if(clock_rate > 0 && ctx->tb != clock_rate)
 		ctx->tb = clock_rate;
+	if(ctx->tb == 0)
+		return -1;
 	/* Now parse this RTP packet header and update the rtcp_context instance */
 	uint16_t seq_number = ntohs(rtp->seq_number);
 	gboolean first_pkt = FALSE;

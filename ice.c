@@ -1654,6 +1654,18 @@ static void janus_ice_webrtc_free(janus_ice_handle *handle) {
 				janus_ice_trickle_destroy(trickle);
 			}
 		}
+		g_free(handle->rtp_profile);
+		handle->rtp_profile = NULL;
+		g_free(handle->local_sdp);
+		handle->local_sdp = NULL;
+		g_free(handle->remote_sdp);
+		handle->remote_sdp = NULL;
+		handle->stream_mid = NULL;
+		g_free(handle->audio_mid);
+		handle->audio_mid = NULL;
+		g_free(handle->video_mid);
+		handle->video_mid = NULL;
+		g_free(handle->data_mid);
 		janus_mutex_unlock(&handle->mutex);
 		return;
 	}
@@ -5231,7 +5243,7 @@ static gboolean janus_ice_outgoing_traffic_handle(janus_ice_handle *handle, janu
 							int pt = header->type;
 							uint32_t clock_rate = stream->clock_rates ?
 								GPOINTER_TO_UINT(g_hash_table_lookup(stream->clock_rates, GINT_TO_POINTER(pt))) : 48000;
-							if(rtcp_ctx->tb != clock_rate)
+							if(clock_rate > 0 && rtcp_ctx->tb != clock_rate)
 								rtcp_ctx->tb = clock_rate;
 						} else if(pkt->type == JANUS_ICE_PACKET_VIDEO) {
 							component->out_stats.video[0].packets++;
