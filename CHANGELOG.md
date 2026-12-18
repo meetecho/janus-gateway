@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 
+## [v0.16.7] - 2026-12-18
+
+- Firefox fix: always parse session-level attributes (thanks @trowski!) [[PR-3761](https://github.com/meetecho/janus-gateway/pull/3761)]
+
 ## [v0.16.6] - 2026-12-17
 
 - [**SEC**] Fixed AudioBridge crash when processing a hangup [[PR-3745](https://github.com/meetecho/janus-gateway/pull/3745)]
