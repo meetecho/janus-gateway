@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 
+## [v1.4.7] - 2026-12-18
+
+- Firefox fix: always parse session-level attributes (thanks @trowski!) [[PR-3761](https://github.com/meetecho/janus-gateway/pull/3761)]
+
 ## [v1.4.6] - 2026-12-17
 
 - [**SEC**] Fixed VideoRoom crash when handling unexpected SDPs (reported by @immanuwell and @Be33eD) [[PR-3744](https://github.com/meetecho/janus-gateway/pull/3744)]
