@@ -23,7 +23,7 @@ All notable changes to this project will be documented in this file.
 - Fixed denoising in AudioBridge when using G.711 [[Issue-3750](https://github.com/meetecho/janus-gateway/issues/3750)]
 - Fix RTSP SDP parsing in the Streaming plugin [[PR-3759](https://github.com/meetecho/janus-gateway/pull/3759)]
 - Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
--
+
 ## [v1.4.5] - 2026-11-30
 
 - [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](https://github.com/meetecho/janus-gateway/pull/3738)]
