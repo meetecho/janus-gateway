@@ -1590,9 +1590,9 @@ static janus_MHD_Result janus_http_handler(void *cls, struct MHD_Connection *con
 		JANUS_LOG(LOG_HUGE, "Processing POST data (%s) (%zu bytes)...\n", msg->contenttype, *upload_data_size);
 		if(*upload_data_size != 0) {
 			/* Check the message limits, if configured */
-			if(max_msg_size > 0 && *upload_data_size > max_msg_size) {
-				JANUS_LOG(LOG_ERR, "Rejected HTTP request with an upload size higher than the configured limit (%zu > %"SCNu32" bytes)\n",
-					*upload_data_size, max_msg_size);
+			if(max_msg_size > 0 && (msg->len + *upload_data_size) > max_msg_size) {
+				JANUS_LOG(LOG_ERR, "Rejected HTTP request with a payload higher than the configured limit (%zu > %"SCNu32" bytes)\n",
+					msg->len + *upload_data_size, max_msg_size);
 				ret = MHD_NO;
 				goto done;
 			}
@@ -2043,9 +2043,9 @@ static janus_MHD_Result janus_http_admin_handler(void *cls, struct MHD_Connectio
 		JANUS_LOG(LOG_HUGE, "Processing POST data (%s) (%zu bytes)...\n", msg->contenttype, *upload_data_size);
 		if(*upload_data_size != 0) {
 			/* Check the message limits, if configured */
-			if(max_msg_size > 0 && *upload_data_size > max_msg_size) {
-				JANUS_LOG(LOG_ERR, "Rejected HTTP request with an upload size higher than the configured limit (%zu > %"SCNu32" bytes)\n",
-					*upload_data_size, max_msg_size);
+			if(max_msg_size > 0 && (msg->len + *upload_data_size) > max_msg_size) {
+				JANUS_LOG(LOG_ERR, "Rejected HTTP request with a payload higher than the configured limit (%zu > %"SCNu32" bytes)\n",
+					msg->len + *upload_data_size, max_msg_size);
 				ret = MHD_NO;
 				goto done;
 			}
