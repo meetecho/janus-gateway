@@ -3413,6 +3413,30 @@ static int janus_audiobridge_access_room(json_t *root, gboolean check_modify, ja
 }
 
 
+/* Synthflow hardening: API clients must never choose file system paths.
+ * AudioBridge passes record_file/record_dir (WAV recordings), mjrs_dir and the
+ * participant "filename" (MJR recordings) straight to fopen()/mkdir(), which
+ * lets any client holding a valid token create or truncate arbitrary files with
+ * the privileges of the janus process. None of our callers (BFF, mod_janus)
+ * send these fields, so every request carrying one of them is refused.
+ * play_file is not affected: its "filename" is opened read-only and must parse
+ * as an Opus/Ogg file. */
+static const char *janus_audiobridge_client_path_keys[] = {
+	"record_file", "record_dir", "mjrs_dir", "new_record_dir", "new_mjrs_dir", "filename", NULL
+};
+static const char *janus_audiobridge_client_path_key(json_t *root, const char *request_text) {
+	if(root == NULL || !json_is_object(root))
+		return NULL;
+	if(request_text != NULL && !strcasecmp(request_text, "play_file"))
+		return NULL;
+	int i = 0;
+	for(i = 0; janus_audiobridge_client_path_keys[i] != NULL; i++) {
+		if(json_object_get(root, janus_audiobridge_client_path_keys[i]) != NULL)
+			return janus_audiobridge_client_path_keys[i];
+	}
+	return NULL;
+}
+
 /* Helper method to process synchronous requests */
 static json_t *janus_audiobridge_process_synchronous_request(janus_audiobridge_session *session, json_t *message) {
 	json_t *request = json_object_get(message, "request");
@@ -3423,6 +3447,15 @@ static json_t *janus_audiobridge_process_synchronous_request(janus_audiobridge_s
 	char error_cause[512];
 	json_t *root = message;
 	json_t *response = NULL;
+
+	const char *client_path_key = janus_audiobridge_client_path_key(root, request_text);
+	if(client_path_key != NULL) {
+		JANUS_LOG(LOG_WARN, "Refusing AudioBridge '%s' request: '%s' cannot be set via the API\n",
+			request_text ? request_text : "??", client_path_key);
+		error_code = JANUS_AUDIOBRIDGE_ERROR_UNAUTHORIZED;
+		g_snprintf(error_cause, 512, "'%s' cannot be set via the API", client_path_key);
+		goto prepare_response;
+	}
 
 	if(!strcasecmp(request_text, "create")) {
 		/* Create a new AudioBridge */
