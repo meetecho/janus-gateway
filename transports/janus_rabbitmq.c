@@ -1038,16 +1038,22 @@ void *janus_rmq_in_thread(void *data) {
 			JANUS_LOG(LOG_VERB, "Frame type %d, channel %d\n", frame.frame_type, frame.channel);
 			if(frame.frame_type != AMQP_FRAME_BODY)
 				break;
-			sprintf(index, "%.*s", (int) frame.payload.body_fragment.len, (char *) frame.payload.body_fragment.bytes);
+			if(frame.payload.body_fragment.len > total - received) {
+				/* More body than the content header announced, drop the message */
+				JANUS_LOG(LOG_WARN, "Body fragment doesn't fit the announced message size (%zu > %"SCNu64"), dropping message\n",
+					frame.payload.body_fragment.len, total - received);
+				break;
+			}
+			memcpy(index, frame.payload.body_fragment.bytes, frame.payload.body_fragment.len);
 			received += frame.payload.body_fragment.len;
 			index = payload+received;
 		}
-		JANUS_LOG(LOG_VERB, "Got %"SCNu64"/%"SCNu64" bytes from the %s queue (%"SCNu64")\n",
-			received, total, admin ? "admin API" : "Janus API", frame.payload.body_fragment.len);
+		JANUS_LOG(LOG_VERB, "Got %"SCNu64"/%"SCNu64" bytes from the %s queue\n",
+			received, total, admin ? "admin API" : "Janus API");
 		JANUS_LOG(LOG_VERB, "%s\n", payload);
 		/* Parse the JSON payload */
 		json_error_t error;
-		json_t *root = json_loadb(payload, frame.payload.body_fragment.len, 0, &error);
+		json_t *root = json_loadb(payload, received, 0, &error);
 		g_free(payload);
 		/* Notify the core, passing both the object and, since it may be needed, the error
 		 * We also specify the correlation ID as an opaque request identifier: we'll need it later */
