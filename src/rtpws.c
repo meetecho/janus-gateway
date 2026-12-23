@@ -25,7 +25,9 @@
 #endif
 
 #define RTP_WS_SID_BYTES 16
-#define RTP_WS_MAX_RTP 1500
+/* 20 ms L16/48000 is 1920 payload bytes, 1932 with the RTP header. */
+#define RTP_WS_MAX_RTP 2048
+#define RTP_WS_MAX_TEXT 1024
 /* Anything older than this is stale by the time the socket drains */
 #define RTP_WS_MAX_OUT_QUEUE 200
 
@@ -158,12 +160,16 @@ typedef struct janus_rtp_ws_connection {
 	struct lws *wsi;
 	janus_rtp_ws_peer *peer;
 	volatile int closing;
+	unsigned char *incoming;
+	size_t incoming_len;
+	gboolean incoming_binary;
 } janus_rtp_ws_connection;
 
 static void janus_rtp_ws_out_pkt_free(gpointer data);
 static void janus_rtp_ws_in_pkt_free(gpointer data);
 static void janus_rtp_ws_peer_unref(janus_rtp_ws_peer *peer);
 static void janus_rtp_ws_peer_free(const janus_refcount *p_ref);
+static int janus_rtp_ws_attach_peer(janus_rtp_ws_connection *conn, struct lws *wsi, janus_rtp_ws_peer *peer);
 
 static janus_rtp_ws_peer_extra *janus_rtp_ws_extra_get(janus_rtp_ws_peer *peer) {
 	return peer ? (janus_rtp_ws_peer_extra *)peer->extra : NULL;
@@ -395,18 +401,90 @@ static void janus_rtp_ws_send_error(struct lws *wsi, const char *code, const cha
 	janus_rtp_ws_send_json(wsi, info);
 }
 
-/* Attach an already-open connection to a peer (shared by the legacy ?sid= path
- * and the browser-first bind path). Returns 0 on success, -1 if unavailable. */
+static void janus_rtp_ws_conn_reset_incoming(janus_rtp_ws_connection *conn) {
+	if(!conn)
+		return;
+	g_free(conn->incoming);
+	conn->incoming = NULL;
+	conn->incoming_len = 0;
+}
+
+/* Returns 1 when a full message is in conn->incoming, 0 if more fragments
+ * are needed, -1 if the message is too large or allocation fails. */
+static int janus_rtp_ws_append_incoming(janus_rtp_ws_connection *conn, struct lws *wsi,
+		const void *in, size_t len, gboolean binary) {
+	if(!conn || !wsi)
+		return -1;
+	size_t remaining = lws_remaining_packet_payload(wsi);
+	size_t limit = binary ? RTP_WS_MAX_RTP : RTP_WS_MAX_TEXT;
+	if(conn->incoming_len + len + remaining > limit) {
+		JANUS_LOG(LOG_WARN, "[RTP-WS] Dropping WebSocket message larger than %zu bytes\n", limit);
+		janus_rtp_ws_conn_reset_incoming(conn);
+		return -1;
+	}
+	if(len > 0) {
+		unsigned char *grown = g_realloc(conn->incoming, conn->incoming_len + len);
+		if(!grown) {
+			janus_rtp_ws_conn_reset_incoming(conn);
+			return -1;
+		}
+		conn->incoming = grown;
+		memcpy(conn->incoming + conn->incoming_len, in, len);
+		conn->incoming_len += len;
+		conn->incoming_binary = binary;
+	}
+	if(remaining > 0 || !lws_is_final_fragment(wsi))
+		return 0;
+	return 1;
+}
+
+static int janus_rtp_ws_queue_incoming(janus_rtp_ws_connection *conn) {
+	if(!conn || !conn->peer || !conn->incoming)
+		return 0;
+	gboolean raw = conn->peer->payload_only;
+	size_t len = conn->incoming_len;
+	if(raw) {
+		if(len < 1 || len > (size_t)(RTP_WS_MAX_RTP - RTP_HEADER_SIZE))
+			return 0;
+	} else {
+		if(len < 12 || len > RTP_WS_MAX_RTP)
+			return 0;
+		if(!janus_is_rtp((char *)conn->incoming, (int)len))
+			return 0;
+	}
+	if(g_atomic_int_get(&conn->peer->destroyed))
+		return 0;
+	janus_rtp_ws_in_pkt *pkt = g_malloc(sizeof(janus_rtp_ws_in_pkt));
+	pkt->peer = conn->peer;
+	janus_refcount_increase(&pkt->peer->ref);
+	pkt->len = (int)len;
+	pkt->raw = raw;
+	memcpy(pkt->data, conn->incoming, len);
+	g_async_queue_push(rtp_ws_in_queue, pkt);
+	return 0;
+}
+
 static int janus_rtp_ws_attach_peer(janus_rtp_ws_connection *conn, struct lws *wsi, janus_rtp_ws_peer *peer) {
 	if(!conn || !peer)
 		return -1;
 	conn->peer = peer;
 	conn->wsi = wsi;
 	janus_rtp_ws_peer_extra *extra = janus_rtp_ws_extra_get(peer);
+	struct lws *old = NULL;
 	if(extra) {
 		janus_mutex_lock(&extra->mutex);
+		if(extra->wsi && extra->wsi != wsi)
+			old = extra->wsi;
 		extra->wsi = wsi;
+		extra->write_pending = 0;
+		extra->write_offset = 0;
 		janus_mutex_unlock(&extra->mutex);
+		if(old) {
+			janus_rtp_ws_connection *old_conn = (janus_rtp_ws_connection *)lws_wsi_user(old);
+			if(old_conn)
+				old_conn->closing = 1;
+			lws_callback_on_writable(old);
+		}
 		lws_callback_on_writable(wsi);
 	}
 	janus_rtp_ws_send_call_info(wsi, peer);
@@ -473,6 +551,10 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 		void *user, void *in, size_t len) {
 	janus_rtp_ws_connection *conn = (janus_rtp_ws_connection *)user;
 
+	if(conn && conn->closing && reason != LWS_CALLBACK_CLOSED &&
+			reason != LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION)
+		return -1;
+
 	switch(reason) {
 		case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
 			char sidbuf[64] = {0};
@@ -501,54 +583,33 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 		}
 		case LWS_CALLBACK_ESTABLISHED:
 			if(conn && conn->peer) {
-				janus_rtp_ws_peer_extra *extra = janus_rtp_ws_extra_get(conn->peer);
-				if(extra) {
-					janus_mutex_lock(&extra->mutex);
-					extra->wsi = wsi;
-					janus_mutex_unlock(&extra->mutex);
-					lws_callback_on_writable(wsi);
-				}
-				janus_rtp_ws_send_call_info(wsi, conn->peer);
+				janus_rtp_ws_attach_peer(conn, wsi, conn->peer);
 			} else if(conn && rtp_ws_allow_bind) {
 				/* Peerless (browser-first): announce which pod the client reached
 				 * so it can create the sid here and bind it. */
 				janus_rtp_ws_send_server_hello(wsi);
 			}
 			break;
-		case LWS_CALLBACK_RECEIVE:
+		case LWS_CALLBACK_RECEIVE: {
 			if(!conn)
 				break;
-			if(lws_frame_is_binary(wsi)) {
-				if(!conn->peer)
-					break;
-				gboolean raw = conn->peer->payload_only;
-				if(raw) {
-					/* Raw codec payload: any non-empty frame that leaves room for a
-					 * synthesized RTP header once it reaches the delivery thread. */
-					if(len < 1 || len > (size_t)(RTP_WS_MAX_RTP - RTP_HEADER_SIZE))
-						break;
-				} else {
-					if(len < 12 || len > RTP_WS_MAX_RTP)
-						break;
-					if(!janus_is_rtp((char *)in, (int)len))
-						break;
-				}
-				if(g_atomic_int_get(&conn->peer->destroyed))
-					break;
-				janus_rtp_ws_in_pkt *pkt = g_malloc(sizeof(janus_rtp_ws_in_pkt));
-				pkt->peer = conn->peer;
-				janus_refcount_increase(&pkt->peer->ref);
-				pkt->len = (int)len;
-				pkt->raw = raw;
-				memcpy(pkt->data, in, len);
-				g_async_queue_push(rtp_ws_in_queue, pkt);
+			gboolean binary = lws_frame_is_binary(wsi);
+			int assembled = janus_rtp_ws_append_incoming(conn, wsi, in, len, binary);
+			if(assembled <= 0)
 				break;
+			if(binary) {
+				if(conn->peer)
+					janus_rtp_ws_queue_incoming(conn);
+			} else if(rtp_ws_allow_bind) {
+				/* Text control frame (browser-first bind/join); ignored unless enabled. */
+				janus_rtp_ws_handle_control(conn, wsi, (const char *)conn->incoming, conn->incoming_len);
 			}
-			/* Text control frame (browser-first bind/join); ignored unless enabled. */
-			if(rtp_ws_allow_bind)
-				janus_rtp_ws_handle_control(conn, wsi, (const char *)in, len);
+			janus_rtp_ws_conn_reset_incoming(conn);
 			break;
+		}
 		case LWS_CALLBACK_SERVER_WRITEABLE:
+			if(conn && conn->closing)
+				return -1;
 			janus_rtp_ws_flush_writable(conn, wsi);
 			break;
 #if (LWS_LIBRARY_VERSION_MAJOR >= 3)
@@ -584,15 +645,22 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 		case LWS_CALLBACK_CLOSED:
 			if(conn) {
 				conn->closing = 1;
+				janus_rtp_ws_conn_reset_incoming(conn);
 				if(conn->peer) {
+					gboolean owner = FALSE;
 					janus_rtp_ws_peer_extra *extra = janus_rtp_ws_extra_get(conn->peer);
 					if(extra) {
 						janus_mutex_lock(&extra->mutex);
-						extra->wsi = NULL;
-						janus_rtp_ws_extra_drain(extra);
+						if(extra->wsi == conn->wsi || extra->wsi == wsi) {
+							extra->wsi = NULL;
+							janus_rtp_ws_extra_drain(extra);
+							owner = TRUE;
+						}
 						janus_mutex_unlock(&extra->mutex);
+					} else {
+						owner = TRUE;
 					}
-					if(conn->peer->client_gone)
+					if(owner && conn->peer->client_gone)
 						conn->peer->client_gone(conn->peer);
 					janus_rtp_ws_peer_unref(conn->peer);
 					conn->peer = NULL;
@@ -680,6 +748,11 @@ int janus_rtp_ws_init(gboolean enabled, uint16_t port, const char *path, const c
 	rtp_ws_listen_secure = secure;
 	rtp_ws_allow_bind = allow_ws_bind;
 
+	if(secure && (!cert_pem || !*cert_pem)) {
+		JANUS_LOG(LOG_ERR, "[RTP-WS] secure is set but cert_pem is missing\n");
+		return -1;
+	}
+
 	if(rtp_ws_context)
 		return 0;
 
@@ -696,7 +769,7 @@ int janus_rtp_ws_init(gboolean enabled, uint16_t port, const char *path, const c
 	info.uid = -1;
 	info.options = LWS_SERVER_OPTION_VALIDATE_UTF8;
 
-	if(secure && cert_pem) {
+	if(secure) {
 		info.ssl_cert_filepath = cert_pem;
 		info.ssl_private_key_filepath = cert_key ? cert_key : cert_pem;
 		info.ssl_private_key_password = cert_pwd;

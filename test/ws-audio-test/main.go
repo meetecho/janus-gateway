@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -73,6 +74,7 @@ Examples:
 Flags (plain-rtp, ws-stream, ws-e2e, signaling):
   --codec          Audio codec for join and tone: opus, pcma, pcmu, l16, or l16-48 (default opus)
   --framing        WS wire framing (ws-stream/ws-e2e): rtp (default) or payload (raw codec payloads)
+  --string-ids     Send room IDs as JSON strings (needed when AudioBridge string_ids=true)
   --tone           Send 440Hz payload (PT from codec / server call_info)
   --expect-rx N    Exit with error if fewer than N media frames received (default 0)
   --stats-interval Print tx/rx counters periodically (default 2s)
@@ -121,19 +123,19 @@ func mediaFormatFromName(name string) (mediaFormat, error) {
 			payloadSize:   160,
 		}, nil
 	case "l16":
-		// L16/16000: 16-bit linear PCM, 20ms => 320 samples => 640 bytes.
+		// L16/16000: 16-bit linear PCM, 20ms => 320 samples => 640 bytes. PT 106.
 		return mediaFormat{
 			codec:         "l16",
-			payloadType:   100,
+			payloadType:   106,
 			sampleRate:    16000,
 			timestampStep: 320,
 			payloadSize:   640,
 		}, nil
 	case "l16-48":
-		// L16/48000: 16-bit linear PCM, 20ms => 960 samples => 1920 bytes.
+		// L16/48000: 16-bit linear PCM, 20ms => 960 samples => 1920 bytes. PT 105.
 		return mediaFormat{
 			codec:         "l16-48",
-			payloadType:   100,
+			payloadType:   105,
 			sampleRate:    48000,
 			timestampStep: 960,
 			payloadSize:   1920,
@@ -372,16 +374,50 @@ func (j *janusClient) resolvePluginEvent(postResp map[string]any, sessionURL str
 }
 
 type session struct {
-	j        *janusClient
-	id       int64
-	handle   int64
-	room     string
-	media    string
-	codec    string
-	framing  string // "rtp" (default) or "payload"
-	localIP  string
-	useTone  bool
-	duration time.Duration
+	j         *janusClient
+	id        int64
+	handle    int64
+	room      string
+	stringIDs bool
+	media     string
+	codec     string
+	framing   string // "rtp" (default) or "payload"
+	localIP   string
+	useTone   bool
+	duration  time.Duration
+}
+
+func (s *session) roomValue() any {
+	if s.stringIDs {
+		return s.room
+	}
+	if n, err := strconv.ParseUint(s.room, 10, 64); err == nil {
+		return n
+	}
+	return s.room
+}
+
+func (s *session) createRoomBody(allowRTP, allowWS bool) map[string]any {
+	body := map[string]any{
+		"request":   "create",
+		"room":      s.roomValue(),
+		"permanent": false,
+	}
+	if allowRTP {
+		body["allow_rtp_participants"] = true
+	}
+	if allowWS {
+		body["allow_ws_participants"] = true
+	}
+	if format, err := mediaFormatFromName(s.joinCodec()); err == nil {
+		body["sampling_rate"] = int(format.sampleRate)
+	}
+	return body
+}
+
+func parseStringIDsFlag(fs *flag.FlagSet) *bool {
+	return fs.Bool("string-ids", envOr("STRING_IDS", "") == "1" || strings.EqualFold(envOr("STRING_IDS", ""), "true"),
+		"Send room IDs as JSON strings (AudioBridge string_ids=true; env: STRING_IDS)")
 }
 
 func (s *session) payloadFraming() bool {
@@ -398,7 +434,7 @@ func (s *session) joinCodec() string {
 func (s *session) joinBody(display string, extra map[string]any) map[string]any {
 	body := map[string]any{
 		"request": "join",
-		"room":    s.room,
+		"room":    s.roomValue(),
 		"display": display,
 		"codec":   s.joinCodec(),
 		"muted":   false,
@@ -429,13 +465,7 @@ func (s *session) setup() error {
 
 	_, err = s.j.post(handleURL, map[string]any{
 		"janus": "message",
-		"body": map[string]any{
-			"request":                "create",
-			"room":                   s.room,
-			"permanent":              false,
-			"allow_rtp_participants": true,
-			"allow_ws_participants":  true,
-		},
+		"body":  s.createRoomBody(true, true),
 	})
 	if err != nil {
 		log.Printf("create room (may exist): %v", err)
@@ -481,12 +511,7 @@ func (s *session) joinWebSocket() (string, error) {
 
 	_, _ = s.j.post(handleURL, map[string]any{
 		"janus": "message",
-		"body": map[string]any{
-			"request":               "create",
-			"room":                  s.room,
-			"allow_rtp_participants": true,
-			"allow_ws_participants":  true,
-		},
+		"body":  s.createRoomBody(true, true),
 	})
 
 	wsExtra := map[string]any{"media": "websocket"}
@@ -515,6 +540,27 @@ func (s *session) joinWebSocket() (string, error) {
 	}
 	log.Printf("websocket_media.url = %s", url)
 	return url, nil
+}
+
+func (s *session) ensureRoom() error {
+	create, err := s.j.post(s.j.base, map[string]any{"janus": "create"})
+	if err != nil {
+		return err
+	}
+	s.id = int64(create["data"].(map[string]any)["id"].(float64))
+	attach, err := s.j.post(fmt.Sprintf("%s/%d", s.j.base, s.id), map[string]any{
+		"janus": "attach", "plugin": "janus.plugin.audiobridge",
+	})
+	if err != nil {
+		return err
+	}
+	s.handle = int64(attach["data"].(map[string]any)["id"].(float64))
+	handleURL := fmt.Sprintf("%s/%d/%d", s.j.base, s.id, s.handle)
+	_, err = s.j.post(handleURL, map[string]any{
+		"janus": "message",
+		"body":  s.createRoomBody(true, true),
+	})
+	return err
 }
 
 func extractPluginEvent(resp map[string]any) map[string]any {
@@ -557,6 +603,7 @@ func runSignaling(args []string) {
 	room := fs.String("room", envOr("ROOM", "ws-audio-test"), "AudioBridge room id (env: ROOM)")
 	media := fs.String("media", "websocket", "join media: websocket or webrtc")
 	codec := parseCodecFlag(fs)
+	stringIDs := parseStringIDsFlag(fs)
 	_ = fs.Parse(args)
 
 	format, err := mediaFormatFromName(*codec)
@@ -564,7 +611,7 @@ func runSignaling(args []string) {
 		log.Fatal(err)
 	}
 
-	s := &session{j: newJanus(*janusHTTP, *token), room: *room, media: *media, codec: format.codec}
+	s := &session{j: newJanus(*janusHTTP, *token), room: *room, stringIDs: *stringIDs, media: *media, codec: format.codec}
 	if err := s.setup(); err != nil {
 		log.Fatal(err)
 	}
@@ -577,6 +624,7 @@ func runPlainRTP(args []string) {
 	room := fs.String("room", envOr("ROOM", "ws-audio-test"), "AudioBridge room id (env: ROOM)")
 	localIP := fs.String("local-ip", envOr("LOCAL_IP", "127.0.0.1"), "Local IP Janus sends RTP to (env: LOCAL_IP)")
 	codec := parseCodecFlag(fs)
+	stringIDs := parseStringIDsFlag(fs)
 	tone := fs.Bool("tone", false, "Send 440Hz tone as RTP")
 	duration := fs.Duration("duration", 30*time.Second, "Stream duration")
 	expectRX := fs.Uint64("expect-rx", 0, "Fail if fewer inbound RTP packets received")
@@ -589,15 +637,16 @@ func runPlainRTP(args []string) {
 	}
 
 	s := &session{
-		j:        newJanus(*janusHTTP, *token),
-		room:     *room,
-		codec:    format.codec,
-		localIP:  *localIP,
-		useTone:  *tone,
-		duration: *duration,
+		j:         newJanus(*janusHTTP, *token),
+		room:      *room,
+		stringIDs: *stringIDs,
+		codec:     format.codec,
+		localIP:   *localIP,
+		useTone:   *tone,
+		duration:  *duration,
 	}
 
-	conn, janusRTP, err := s.joinPlainRTP(format)
+	conn, janusRTP, err := s.joinPlainRTP(&format)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -605,6 +654,8 @@ func runPlainRTP(args []string) {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	ctx, timeoutCancel := context.WithTimeout(ctx, *duration)
+	defer timeoutCancel()
 
 	var counters rtpCounters
 	go watchStats(ctx, &counters, "plain-rtp", *statsInterval)
@@ -626,7 +677,7 @@ func runPlainRTP(args []string) {
 	}
 }
 
-func (s *session) joinPlainRTP(format mediaFormat) (*net.UDPConn, net.UDPAddr, error) {
+func (s *session) joinPlainRTP(format *mediaFormat) (*net.UDPConn, net.UDPAddr, error) {
 	create, err := s.j.post(s.j.base, map[string]any{"janus": "create"})
 	if err != nil {
 		return nil, net.UDPAddr{}, err
@@ -643,11 +694,7 @@ func (s *session) joinPlainRTP(format mediaFormat) (*net.UDPConn, net.UDPAddr, e
 
 	_, _ = s.j.post(handleURL, map[string]any{
 		"janus": "message",
-		"body": map[string]any{
-			"request":                "create",
-			"room":                   s.room,
-			"allow_rtp_participants": true,
-		},
+		"body":  s.createRoomBody(true, true),
 	})
 
 	udpAddr, err := net.ResolveUDPAddr("udp", ":0")
@@ -687,6 +734,9 @@ func (s *session) joinPlainRTP(format mediaFormat) (*net.UDPConn, net.UDPAddr, e
 		conn.Close()
 		return nil, net.UDPAddr{}, fmt.Errorf("joined without rtp object — enable allow_rtp_participants")
 	}
+	if pt, ok := rtpObj["payload_type"].(float64); ok && pt >= 0 && pt <= 127 {
+		format.payloadType = uint8(pt)
+	}
 	janusIP := rtpObj["ip"].(string)
 	janusPort := int(rtpObj["port"].(float64))
 	remote, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%d", janusIP, janusPort))
@@ -705,6 +755,7 @@ func runWSStream(args []string) {
 	room := fs.String("room", envOr("ROOM", "ws-audio-test"), "AudioBridge room id (env: ROOM)")
 	codec := parseCodecFlag(fs)
 	framing := parseFramingFlag(fs)
+	stringIDs := parseStringIDsFlag(fs)
 	wsURL := fs.String("ws-url", "", "WebSocket media URL (optional if --janus-http is set)")
 	tone := fs.Bool("tone", true, "Send tone as binary frames (RTP, or raw payload in payload framing)")
 	duration := fs.Duration("duration", 30*time.Second, "Stream duration")
@@ -722,7 +773,7 @@ func runWSStream(args []string) {
 		if *janusHTTP == "" {
 			log.Fatal("either --ws-url or --janus-http is required")
 		}
-		s := &session{j: newJanus(*janusHTTP, *token), room: *room, codec: format.codec, framing: *framing}
+		s := &session{j: newJanus(*janusHTTP, *token), room: *room, stringIDs: *stringIDs, codec: format.codec, framing: *framing}
 		url, err = s.joinWebSocket()
 		if err != nil {
 			log.Fatal("join:", err)
@@ -749,6 +800,7 @@ func runWSE2E(args []string) {
 	localIP := fs.String("local-ip", envOr("LOCAL_IP", "127.0.0.1"), "Local IP for plain-RTP feeder (env: LOCAL_IP)")
 	codec := parseCodecFlag(fs)
 	framing := parseFramingFlag(fs)
+	stringIDs := parseStringIDsFlag(fs)
 	duration := fs.Duration("duration", 30*time.Second, "Test duration")
 	expectRX := fs.Uint64("expect-rx", 50, "Minimum inbound media frames on WS leg (mix from feeder)")
 	statsInterval := fs.Duration("stats-interval", 2*time.Second, "Stats log interval")
@@ -762,8 +814,13 @@ func runWSE2E(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	feeder := &session{j: newJanus(*janusHTTP, *token), room: *room, codec: format.codec, localIP: *localIP}
-	conn, remote, err := feeder.joinPlainRTP(format)
+	setup := &session{j: newJanus(*janusHTTP, *token), room: *room, stringIDs: *stringIDs, codec: format.codec}
+	if err := setup.ensureRoom(); err != nil {
+		log.Printf("create e2e room (may exist): %v", err)
+	}
+
+	feeder := &session{j: newJanus(*janusHTTP, *token), room: *room, stringIDs: *stringIDs, codec: format.codec, localIP: *localIP}
+	conn, remote, err := feeder.joinPlainRTP(&format)
 	if err != nil {
 		log.Fatal("feeder:", err)
 	}
@@ -772,7 +829,7 @@ func runWSE2E(args []string) {
 	var feederCounters rtpCounters
 	go writeToneUDPRTP(ctx, conn, remote, &feederCounters, format, *duration)
 
-	wsSess := &session{j: newJanus(*janusHTTP, *token), room: *room, codec: format.codec, framing: *framing}
+	wsSess := &session{j: newJanus(*janusHTTP, *token), room: *room, stringIDs: *stringIDs, codec: format.codec, framing: *framing}
 	wsURL, err := wsSess.joinWebSocket()
 	if err != nil {
 		log.Fatal("ws join:", err)
@@ -842,7 +899,7 @@ func runWSBidirectional(ctx context.Context, wsURL string, sendTone bool, joinFo
 }
 
 func readUDPRTP(ctx context.Context, conn *net.UDPConn, c *rtpCounters, label string) {
-	buf := make([]byte, 1500)
+	buf := make([]byte, 2048)
 	var lastSeq uint16
 	var haveSeq bool
 	for {
@@ -883,21 +940,13 @@ func framingLabel(payloadFraming bool) string {
 func readWSRTP(ctx context.Context, conn *websocket.Conn, c *rtpCounters, label string, payloadFraming bool) {
 	var lastSeq uint16
 	var haveSeq bool
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				return
-			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
 			return
 		}
 		if mt != websocket.BinaryMessage {

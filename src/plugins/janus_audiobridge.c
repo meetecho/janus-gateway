@@ -1939,25 +1939,84 @@ static void janus_audiobridge_rtp_ws_gone(janus_rtp_ws_peer *peer) {
 }
 
 static void janus_audiobridge_rtp_ws_incoming(janus_rtp_ws_peer *peer, char *buffer, int len) {
-	if(!peer || !peer->user_data)
+	if(!peer)
 		return;
+	janus_mutex_lock(&sessions_mutex);
 	janus_audiobridge_session *session = (janus_audiobridge_session *)peer->user_data;
-	if(!session || !session->handle)
+	if(!session || g_atomic_int_get(&session->destroyed) || !session->handle) {
+		janus_mutex_unlock(&sessions_mutex);
 		return;
+	}
+	janus_refcount_increase(&session->ref);
+	janus_plugin_session *handle = session->handle;
+	janus_mutex_unlock(&sessions_mutex);
 	if(gateway != NULL)
-		gateway->touch_session(session->handle);
+		gateway->touch_session(handle);
 	janus_plugin_rtp packet = { .video = FALSE, .buffer = buffer, .length = (uint16_t)len };
 	janus_plugin_rtp_extensions_reset(&packet.extensions);
-	janus_audiobridge_incoming_rtp(session->handle, &packet);
+	janus_audiobridge_incoming_rtp(handle, &packet);
+	janus_refcount_decrease(&session->ref);
+}
+
+static janus_rtp_ws_peer *janus_audiobridge_rtp_ws_peer_ref(janus_audiobridge_participant *participant) {
+	if(!participant || !participant->wsmedia)
+		return NULL;
+	janus_mutex_lock(&participant->pmutex);
+	janus_rtp_ws_peer *peer = participant->rtp_ws_peer;
+	if(peer)
+		janus_refcount_increase(&peer->ref);
+	janus_mutex_unlock(&participant->pmutex);
+	return peer;
 }
 
 static void janus_audiobridge_rtp_ws_detach(janus_audiobridge_participant *participant) {
-	if(!participant || !participant->rtp_ws_peer)
+	if(!participant || (!participant->wsmedia && !participant->rtp_ws_peer))
 		return;
-	/* Stop client_gone from using the plugin session after this returns. */
-	participant->rtp_ws_peer->user_data = NULL;
-	janus_rtp_ws_peer_destroy(participant->rtp_ws_peer);
+	janus_mutex_lock(&participant->pmutex);
+	janus_rtp_ws_peer *peer = participant->rtp_ws_peer;
 	participant->rtp_ws_peer = NULL;
+	janus_mutex_unlock(&participant->pmutex);
+	if(!peer)
+		return;
+	janus_mutex_lock(&sessions_mutex);
+	peer->user_data = NULL;
+	janus_mutex_unlock(&sessions_mutex);
+	janus_rtp_ws_peer_destroy(peer);
+}
+
+static gboolean janus_audiobridge_codec_is_l16(janus_audiocodec codec);
+
+static gboolean janus_audiobridge_l16_room_compatible(janus_audiocodec codec,
+		janus_audiobridge_room *audiobridge, char *error_cause, size_t error_cause_size) {
+	if(!janus_audiobridge_codec_is_l16(codec) || !audiobridge)
+		return TRUE;
+	if(audiobridge->spatial_audio) {
+		JANUS_LOG(LOG_ERR, "Invalid element (l16 codec is not supported in spatial_audio rooms)\n");
+		if(error_cause)
+			g_snprintf(error_cause, error_cause_size, "Invalid element (l16 codec is not supported in spatial_audio rooms)");
+		return FALSE;
+	}
+	if(codec == JANUS_AUDIOCODEC_L16_16K && audiobridge->sampling_rate != 16000) {
+		JANUS_LOG(LOG_ERR, "Invalid element (l16 codec requires a room sampling_rate of 16000)\n");
+		if(error_cause)
+			g_snprintf(error_cause, error_cause_size, "Invalid element (l16 codec requires a room sampling_rate of 16000)");
+		return FALSE;
+	}
+	if(codec == JANUS_AUDIOCODEC_L16_48K && audiobridge->sampling_rate != 48000) {
+		JANUS_LOG(LOG_ERR, "Invalid element (l16-48 codec requires a room sampling_rate of 48000)\n");
+		if(error_cause)
+			g_snprintf(error_cause, error_cause_size, "Invalid element (l16-48 codec requires a room sampling_rate of 48000)");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void janus_audiobridge_join_discard_new_participant(janus_audiobridge_session *session,
+		janus_audiobridge_participant *participant) {
+	if(!participant || (session && session->participant == participant))
+		return;
+	janus_audiobridge_rtp_ws_detach(participant);
+	janus_refcount_decrease(&participant->ref);
 }
 
 typedef struct janus_audiobridge_rtp_relay_packet {
@@ -2416,6 +2475,8 @@ static int janus_audiobridge_resample(int16_t *input, int input_num, int input_r
 #define	G711_SAMPLES	160
 #define	BUFFER_SAMPLES	OPUS_SAMPLES*12
 #define DEFAULT_COMPLEXITY	4
+/* 20 ms L16/48000 RTP is 1932 bytes; keep room for a few CSRC/extension bytes. */
+#define JANUS_AUDIOBRIDGE_RTP_PACKET_SIZE	2048
 
 static gboolean janus_audiobridge_codec_is_l16(janus_audiocodec codec) {
 	return codec == JANUS_AUDIOCODEC_L16_16K || codec == JANUS_AUDIOCODEC_L16_48K;
@@ -7209,23 +7270,31 @@ static void *janus_audiobridge_handler(void *data) {
 					goto error;
 				}
 			}
-			if(codec == JANUS_AUDIOCODEC_L16_16K && audiobridge->sampling_rate != 16000) {
+			if(!janus_audiobridge_l16_room_compatible(codec, audiobridge, error_cause, sizeof(error_cause))) {
 				janus_mutex_unlock(&audiobridge->mutex);
 				janus_refcount_decrease(&audiobridge->ref);
 				janus_mutex_unlock(&sessions_mutex);
-				JANUS_LOG(LOG_ERR, "Invalid element (l16 codec requires a room sampling_rate of 16000)\n");
 				error_code = JANUS_AUDIOBRIDGE_ERROR_INVALID_ELEMENT;
-				g_snprintf(error_cause, 512, "Invalid element (l16 codec requires a room sampling_rate of 16000)");
 				goto error;
 			}
-			if(codec == JANUS_AUDIOCODEC_L16_48K && audiobridge->sampling_rate != 48000) {
-				janus_mutex_unlock(&audiobridge->mutex);
-				janus_refcount_decrease(&audiobridge->ref);
-				janus_mutex_unlock(&sessions_mutex);
-				JANUS_LOG(LOG_ERR, "Invalid element (l16-48 codec requires a room sampling_rate of 48000)\n");
-				error_code = JANUS_AUDIOBRIDGE_ERROR_INVALID_ELEMENT;
-				g_snprintf(error_cause, 512, "Invalid element (l16-48 codec requires a room sampling_rate of 48000)");
-				goto error;
+			if(janus_audiobridge_rtp_ws_join_requested(root)) {
+				if(!janus_rtp_ws_is_available()) {
+					janus_mutex_unlock(&audiobridge->mutex);
+					janus_refcount_decrease(&audiobridge->ref);
+					janus_mutex_unlock(&sessions_mutex);
+					error_code = 499;
+					g_snprintf(error_cause, 512, "%s", janus_rtp_ws_compile_error());
+					goto error;
+				}
+				if(!janus_rtp_ws_is_enabled()) {
+					janus_mutex_unlock(&audiobridge->mutex);
+					janus_refcount_decrease(&audiobridge->ref);
+					janus_mutex_unlock(&sessions_mutex);
+					error_code = 489;
+					g_snprintf(error_cause, 512,
+						"WebSocket media not allowed (enable rtpws::enable_rtp_ws and allow_ws_participants on room)");
+					goto error;
+				}
 			}
 			guint64 user_id = 0;
 			char user_id_num[30], *user_id_str = NULL;
@@ -7279,7 +7348,9 @@ static void *janus_audiobridge_handler(void *data) {
 				}
 				JANUS_LOG(LOG_VERB, "  -- Participant ID: %s\n", user_id_str);
 			}
+			gboolean created_participant = FALSE;
 			if(participant == NULL) {
+				created_participant = TRUE;
 				participant = g_malloc0(sizeof(janus_audiobridge_participant));
 				janus_refcount_init(&participant->ref, janus_audiobridge_participant_free);
 				g_atomic_int_set(&participant->active, 0);
@@ -7436,23 +7507,6 @@ static void *janus_audiobridge_handler(void *data) {
 				session->plugin_offer = generate_offer;
 			json_t *wsmedia_join_json = NULL;
 			if(janus_audiobridge_rtp_ws_join_requested(root)) {
-				if(!janus_rtp_ws_is_available()) {
-					error_code = 499;
-					g_snprintf(error_cause, 512, "%s", janus_rtp_ws_compile_error());
-					janus_mutex_unlock(&audiobridge->mutex);
-					janus_refcount_decrease(&audiobridge->ref);
-					janus_mutex_unlock(&sessions_mutex);
-					goto error;
-				}
-				if(!janus_rtp_ws_is_enabled() || !audiobridge->allow_wsmedia) {
-					error_code = 489;
-					g_snprintf(error_cause, 512,
-						"WebSocket media not allowed (enable rtpws::enable_rtp_ws and allow_ws_participants on room)");
-					janus_mutex_unlock(&audiobridge->mutex);
-					janus_refcount_decrease(&audiobridge->ref);
-					janus_mutex_unlock(&sessions_mutex);
-					goto error;
-				}
 				const char *ws_codec_name = NULL;
 				int ws_sample_rate = 0, ws_payload_type = 0;
 				janus_audiobridge_rtp_ws_media_params(participant, audiobridge,
@@ -7473,6 +7527,8 @@ static void *janus_audiobridge_handler(void *data) {
 					janus_mutex_unlock(&audiobridge->mutex);
 					janus_refcount_decrease(&audiobridge->ref);
 					janus_mutex_unlock(&sessions_mutex);
+					if(created_participant)
+						janus_audiobridge_join_discard_new_participant(session, participant);
 					goto error;
 				}
 				char *url = janus_rtp_ws_peer_build_url(participant->rtp_ws_peer);
@@ -8069,6 +8125,13 @@ static void *janus_audiobridge_handler(void *data) {
 			}
 			janus_refcount_increase(&audiobridge->ref);
 			janus_mutex_lock(&audiobridge->mutex);
+			if(!janus_audiobridge_l16_room_compatible(participant->codec, audiobridge, error_cause, sizeof(error_cause))) {
+				error_code = JANUS_AUDIOBRIDGE_ERROR_INVALID_ELEMENT;
+				janus_mutex_unlock(&audiobridge->mutex);
+				janus_refcount_decrease(&audiobridge->ref);
+				janus_mutex_unlock(&rooms_mutex);
+				goto error;
+			}
 			/* Signed tokens are enforced, so they precede any pin validation */
 			if(gateway->auth_is_signed() && audiobridge->signed_tokens) {
 				json_t *stoken = json_object_get(root, "token");
@@ -9732,7 +9795,7 @@ static void *janus_audiobridge_participant_thread(void *data) {
 
 	/* Output buffer */
 	janus_audiobridge_rtp_relay_packet *outpkt = g_malloc(sizeof(janus_audiobridge_rtp_relay_packet));
-	outpkt->data = g_malloc0(1500);
+	outpkt->data = g_malloc0(JANUS_AUDIOBRIDGE_RTP_PACKET_SIZE);
 	outpkt->ssrc = 0;
 	outpkt->timestamp = 0;
 	outpkt->seq_number = 0;
@@ -10021,10 +10084,13 @@ static void *janus_audiobridge_participant_thread(void *data) {
 					outpkt->data->version = 2;
 					outpkt->data->markerbit = 0;
 					outpkt->data->seq_number = htons(mixedpkt->seq_number);
-					outpkt->data->timestamp = htonl(mixedpkt->timestamp);
+					uint32_t l16_ts = mixedpkt->timestamp;
+					if(participant->codec == JANUS_AUDIOCODEC_L16_16K)
+						l16_ts = (uint32_t)((uint64_t)mixedpkt->timestamp * (uint32_t)expected_samples / OPUS_SAMPLES);
+					outpkt->data->timestamp = htonl(l16_ts);
 					outpkt->data->ssrc = htonl(mixedpkt->ssrc);
 					outpkt->ssrc = mixedpkt->ssrc;
-					outpkt->timestamp = mixedpkt->timestamp;
+					outpkt->timestamp = l16_ts;
 					outpkt->seq_number = mixedpkt->seq_number;
 					janus_audiobridge_relay_rtp_packet(participant->session, outpkt);
 				}
@@ -10108,12 +10174,16 @@ static void janus_audiobridge_relay_rtp_packet(gpointer data, gpointer user_data
 				JANUS_LOG(LOG_WARN, "Error sending plain RTP packet: %d (%s)\n", errno, g_strerror(errno));
 			}
 		}
-	} else if(participant->wsmedia && participant->rtp_ws_peer) {
+	} else if(participant->wsmedia) {
 		/* Only touch the session when a client is attached: renewing it from our own
 		 * mixer output would keep an abandoned participant alive forever */
-		if(janus_rtp_ws_peer_send_rtp(participant->rtp_ws_peer, (char *)packet->data, packet->length) == 0 &&
-				gateway != NULL)
-			gateway->touch_session(session->handle);
+		janus_rtp_ws_peer *peer = janus_audiobridge_rtp_ws_peer_ref(participant);
+		if(peer) {
+			if(janus_rtp_ws_peer_send_rtp(peer, (char *)packet->data, packet->length) == 0 &&
+					gateway != NULL)
+				gateway->touch_session(session->handle);
+			janus_refcount_decrease(&peer->ref);
+		}
 	} else if(gateway != NULL) {
 		janus_plugin_rtp rtp = { .mindex = -1, .video = FALSE, .buffer = (char *)packet->data, .length = packet->length };
 		janus_plugin_rtp_extensions_reset(&rtp.extensions);
@@ -10223,8 +10293,8 @@ static void *janus_audiobridge_plainrtp_relay_thread(void *data) {
 	int resfd = 0, bytes = 0, pollerrs = 0;
 	struct pollfd fds[2];
 	int pipe_fd = participant->plainrtp_media.pipefd[0];
-	char buffer[1500];
-	memset(buffer, 0, 1500);
+	char buffer[JANUS_AUDIOBRIDGE_RTP_PACKET_SIZE];
+	memset(buffer, 0, sizeof(buffer));
 	/* Loop */
 	int num = 0;
 	gboolean goon = TRUE;

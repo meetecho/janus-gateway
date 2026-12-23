@@ -31,7 +31,8 @@ CMD="${1:-ws-e2e}"
 export JANUS_HTTP TOKEN ROOM LOCAL_IP EXPECT_RX
 
 cd "${TEST_DIR}"
-make build
+mkdir -p bin
+go build -o bin/ws-audio-test .
 
 run_cmd() {
 	case "$1" in

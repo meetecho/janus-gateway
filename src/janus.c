@@ -648,13 +648,13 @@ static janus_callbacks janus_handler_plugin =
 		.send_remb = janus_plugin_send_remb,
 		.close_pc = janus_plugin_close_pc,
 		.end_session = janus_plugin_end_session,
-		.abandon_session = janus_plugin_abandon_session,
-		.touch_session = janus_plugin_session_touch,
 		.events_is_enabled = janus_events_is_enabled,
 		.notify_event = janus_plugin_notify_event,
 		.auth_is_signed = janus_plugin_auth_is_signed,
 		.auth_is_signature_valid = janus_plugin_auth_is_signature_valid,
 		.auth_signature_contains = janus_plugin_auth_signature_contains,
+		.abandon_session = janus_plugin_abandon_session,
+		.touch_session = janus_plugin_session_touch,
 	};
 ///@}
 
@@ -4465,10 +4465,12 @@ static gboolean janus_plugin_abandon_session_internal(gpointer user_data) {
 		janus_refcount_decrease(&ice_handle->ref);
 		return G_SOURCE_REMOVE;
 	}
+	janus_refcount_increase(&session->ref);
 	janus_session_handles_remove(session, ice_handle);
 	janus_refcount_decrease(&plugin_session->ref);
 	janus_refcount_decrease(&ice_handle->ref);
 	janus_session_drop_abandoned(session);
+	janus_refcount_decrease(&session->ref);
 	return G_SOURCE_REMOVE;
 }
 
