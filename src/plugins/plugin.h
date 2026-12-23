@@ -171,7 +171,7 @@ janus_plugin *create(void) {
  * Janus instance or it will crash.
  *
  */
-#define JANUS_PLUGIN_API_VERSION	107
+#define JANUS_PLUGIN_API_VERSION	108
 
 /*! \brief Initialization of all plugin properties to NULL
  *
@@ -439,6 +439,18 @@ struct janus_callbacks {
 	 * @param[in] desc The descriptor to search for
 	 * @returns TRUE if the token is valid, not expired and contains the descriptor, FALSE otherwise */
 	gboolean (* const auth_signature_contains)(janus_plugin *plugin, const char *token, const char *descriptor);
+
+	/*! \brief End the plugin handle and destroy the core session when it has no handles left
+	 * \note For server-side sessions with no client left to send \c destroy (AudioBridge
+	 * rtpws). \c close_pc does not run \c hangup_media until a PeerConnection exists.
+	 * Appended in API 108 so existing callback offsets stay stable.
+	 * @param[in] handle The plugin/gateway session to get rid of, along with its core session */
+	void (* const abandon_session)(janus_plugin_session *handle);
+	/*! \brief Refresh the core session activity timer for a plugin handle
+	 * \note Used when media flows outside JSON signaling (e.g. AudioBridge rtpws)
+	 * so \c session_timeout does not destroy an otherwise active session
+	 * @param[in] handle The plugin/gateway session whose core session should be touched */
+	void (* const touch_session)(janus_plugin_session *handle);
 };
 
 /*! \brief The hook that plugins need to implement to be created from the Janus core */
