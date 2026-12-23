@@ -110,6 +110,10 @@ static struct janus_json_parameter attach_parameters[] = {
 static struct janus_json_parameter body_parameters[] = {
 	{"body", JSON_OBJECT, JANUS_JSON_PARAM_REQUIRED}
 };
+static struct janus_json_parameter trickle_parameters[] = {
+	{"candidate", JSON_STRING, 0},
+	{"candidates", JSON_ARRAY, 0}
+};
 static struct janus_json_parameter jsep_parameters[] = {
 	{"type", JSON_STRING, JANUS_JSON_PARAM_REQUIRED},
 	{"sdp", JSON_STRING, JANUS_JSON_PARAM_REQUIRED},
@@ -209,6 +213,8 @@ json_t *janus_admin_peerconnection_medium_summary(janus_ice_peerconnection_mediu
 
 
 /* IP addresses */
+#define JANUS_MAX_CANDIDATE_SIZE	512
+#define JANUS_MAX_CANDIDATE_QUEUE	128
 static gchar *local_ip = NULL;
 gchar *janus_get_local_ip(void) {
 	return local_ip;
@@ -1938,6 +1944,13 @@ int janus_process_incoming_request(janus_request *request) {
 		}
 		janus_plugin_result_destroy(result);
 	} else if(!strcasecmp(message_text, "trickle")) {
+		JANUS_VALIDATE_JSON_OBJECT(root, trickle_parameters,
+			error_code, error_cause, FALSE,
+			JANUS_ERROR_MISSING_MANDATORY_ELEMENT, JANUS_ERROR_INVALID_ELEMENT_TYPE);
+		if(error_code != 0) {
+			ret = janus_process_error_string(request, session_id, transaction_text, error_code, error_cause);
+			goto jsondone;
+		}
 		if(handle == NULL) {
 			/* Trickle is an handle-level command */
 			ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_INVALID_REQUEST_PATH, "Unhandled request '%s' at this path", message_text);
@@ -1957,6 +1970,25 @@ int janus_process_incoming_request(janus_request *request) {
 			ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_INVALID_JSON, "Can't have both candidate and candidates");
 			goto jsondone;
 		}
+		int candidates_num = 0;
+		if(candidate != NULL && strlen(json_string_value(candidate)) > JANUS_MAX_CANDIDATE_SIZE) {
+			ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_INVALID_ELEMENT_TYPE, "Invalid element (candidate too large)");
+			goto jsondone;
+			candidates_num = 1;
+		}
+		if(candidates != NULL) {
+			if(json_array_size(candidates) > 0) {
+				size_t i = 0;
+				for(i=0; i<json_array_size(candidates); i++) {
+					json_t *c = json_array_get(candidates, i);
+					if(c == NULL || json_is_null(c) || !json_is_string(c) || strlen(json_string_value(c)) > JANUS_MAX_CANDIDATE_SIZE) {
+						ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_INVALID_ELEMENT_TYPE, "Invalid element (candidate in array)");
+						goto jsondone;
+					}
+					candidates_num++;
+				}
+			}
+		}
 		if(janus_flags_is_set(&handle->webrtc_flags, JANUS_ICE_HANDLE_WEBRTC_CLEANING)) {
 			JANUS_LOG(LOG_ERR, "[%"SCNu64"] Received a trickle, but still cleaning a previous session\n", handle->handle_id);
 			ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_WEBRTC_STATE, "Still cleaning a previous session");
@@ -1971,6 +2003,11 @@ int janus_process_incoming_request(janus_request *request) {
 		/* Is there any stream ready? this trickle may get here before the SDP it relates to */
 		if(handle->pc == NULL) {
 			JANUS_LOG(LOG_WARN, "[%"SCNu64"] No stream, queueing this trickle as it got here before the SDP...\n", handle->handle_id);
+			if(g_list_length(handle->pending_trickles) + candidates_num > JANUS_MAX_CANDIDATE_QUEUE) {
+				JANUS_LOG(LOG_ERR, "[%"SCNu64"] Too many trickle candidates already queued\n", handle->handle_id);
+				ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_INVALID_ELEMENT_TYPE, "Too many trickle candidates already queued");
+				goto jsondone;
+			}
 			/* Enqueue this trickle candidate(s), we'll process this later */
 			janus_ice_trickle *early_trickle = janus_ice_trickle_new(transaction_text, candidate ? candidate : candidates);
 			handle->pending_trickles = g_list_append(handle->pending_trickles, early_trickle);
