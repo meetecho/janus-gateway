@@ -1317,7 +1317,7 @@ gboolean janus_rtp_simulcasting_context_process_rtp(janus_rtp_simulcasting_conte
 				if(context->substream_target > substream) {
 					int prev_target = context->substream_target_temp;
 					if(context->substream_target_temp == -1)
-						context->substream_target_temp = context->substream_target - 1;
+						context->substream_target_temp = MIN(context->substream, context->substream_target) - 1;
 					else
 						context->substream_target_temp--;
 					if(context->substream_target_temp < 0)
