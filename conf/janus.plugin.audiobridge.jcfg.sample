@@ -7,6 +7,7 @@
 #		only works if signed tokens are used in the core as well)
 # sampling_rate = <sampling rate> (e.g., 16000 for wideband mixing)
 # spatial_audio = true|false (if true, the mix will be stereo to spatially place users, default=false)
+# use_limiter = true|false (whether to use a limiter to avoid clipping, default=false)
 # audiolevel_ext = true|false (whether the ssrc-audio-level RTP extension must
 #		be negotiated/used or not for new joins, default=true)
 # audiolevel_event = true|false (whether to emit event to other users or not, default=false)
@@ -20,6 +21,7 @@
 # record_dir = "/path/to/" (path to save the recording to, makes record_file a relative path if provided)
 # mjrs = true|false (whether all participants in the room should be individually recorded to mjr files, default=false)
 # mjrs_dir = "/path/to/" (path to save the mjr files to)
+# lock_record = true|false (whether recordings can only be started/stopped if the secret is provided, default=false)
 # allow_rtp_participants = true|false (whether participants should be allowed to join
 #		via plain RTP as well, rather than just WebRTC, default=false)
 # allow_ws_participants = true|false (whether participants should be allowed to join
@@ -85,6 +87,7 @@ room-1234: {
 	secret = "adminpwd"
 	sampling_rate = 16000
 	record = false
+	use_limiter = false
 	#record_dir = "/path/to/"
 	#record_file = "recording.wav"
 }

@@ -222,6 +222,8 @@ void janus_rtcp_swap_report_blocks(char *packet, int len, uint32_t rtx_ssrc) {
 	}
 }
 
+static void janus_rtcp_incoming_report_block(janus_rtcp_context *ctx, janus_report_block *rb);
+
 /* Helper to handle an incoming SR: triggered by a call to janus_rtcp_fix_ssrc with a valid context pointer */
 static void janus_rtcp_incoming_sr(janus_rtcp_context *ctx, janus_rtcp_sr *sr) {
 	if(ctx == NULL)
@@ -232,6 +234,8 @@ static void janus_rtcp_incoming_sr(janus_rtcp_context *ctx, janus_rtcp_sr *sr) {
 	uint64_t ntp = ntohl(sr->si.ntp_ts_msw);
 	ntp = (ntp << 32) | ntohl(sr->si.ntp_ts_lsw);
 	ctx->lsr = (ntp >> 16);
+	if(sr->header.rc > 0)
+		janus_rtcp_incoming_report_block(ctx, &sr->rb[0]);
 }
 
 /* Helper to handle an incoming transport-cc feedback: triggered by a call to janus_rtcp_fix_ssrc a valid context pointer */
@@ -259,11 +263,12 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 	data += 8;
 	uint16_t psc = status_count;
 	uint16_t chunk = 0;
-	uint8_t t = 0, ss = 0, s = 0, length = 0;
+	uint8_t t = 0, ss = 0, s = 0;
+	uint16_t length = 0;
 	/* Iterate on all packet chunks */
 	JANUS_LOG(LOG_HUGE, "[TWCC] Chunks:\n");
 	uint16_t num = 0;
-	GList *list = NULL;
+	uint8_t *statuses = g_malloc(status_count);
 	while(psc > 0 && total > 1) {
 		num++;
 		memcpy(&chunk, data, sizeof(uint16_t));
@@ -273,10 +278,10 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 			/* Run length */
 			s = (chunk & 0x6000) >> 13;
 			length = (chunk & 0x1FFF);
-			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=run-length, s=%s, l=%"SCNu8"\n", num,
+			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=run-length, s=%s, l=%"SCNu16"\n", num,
 				janus_rtp_packet_status_description(s), length);
 			while(length > 0 && psc > 0) {
-				list = g_list_prepend(list, GUINT_TO_POINTER(s));
+				statuses[status_count-psc] = s;
 				length--;
 				psc--;
 			}
@@ -284,14 +289,14 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 			/* Status vector */
 			ss = (chunk & 0x4000) >> 14;
 			length = (ss ? 7 : 14);
-			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=status-vector, ss=%ss, l=%"SCNu8"\n", num,
+			JANUS_LOG(LOG_HUGE, "  [%"SCNu16"] t=status-vector, ss=%ss, l=%"SCNu16"\n", num,
 				ss ? "2-bit" : "bit", length);
 			while(length > 0 && psc > 0) {
 				if(!ss)
 					s = (chunk & (1 << (length-1))) ? janus_rtp_packet_status_smalldelta : janus_rtp_packet_status_notreceived;
 				else
 					s = (chunk & (3 << (2*length-2))) >> (2*length-2);
-				list = g_list_prepend(list, GUINT_TO_POINTER(s));
+				statuses[status_count-psc] = s;
 				length--;
 				psc--;
 			}
@@ -301,20 +306,18 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 	}
 	if(psc > 0) {
 		/* Incomplete feedback? Drop... */
-		g_list_free(list);
+		g_free(statuses);
 		return;
 	}
-	list = g_list_reverse(list);
 	/* Iterate on all recv deltas */
-	JANUS_LOG(LOG_HUGE, "[TWCC] Recv Deltas (%d/%"SCNu16"):\n", g_list_length(list), status_count);
+	JANUS_LOG(LOG_HUGE, "[TWCC] Recv Deltas (%"SCNu16"):\n", status_count);
 	num = 0;
 	uint16_t delta = 0;
 	uint32_t delta_us = 0;
-	GList *iter = list;
-	while(iter != NULL && total > 0) {
+	while(num < status_count && total > 0) {
+		s = statuses[num];
 		num++;
 		delta = 0;
-		s = GPOINTER_TO_UINT(iter->data);
 		if(s == janus_rtp_packet_status_smalldelta) {
 			/* Small delta = 1 byte */
 			delta = *data;
@@ -333,10 +336,9 @@ static void janus_rtcp_incoming_transport_cc(janus_rtcp_context *ctx, janus_rtcp
 		/* Print summary */
 		JANUS_LOG(LOG_HUGE, "  [%02"SCNu16"][%"SCNu16"] %s (%"SCNu32"us)\n", num, (uint16_t)(base_seq+num-1),
 			janus_rtp_packet_status_description(s), delta_us);
-		iter = iter->next;
 	}
 	/* TODO Update the context with the feedback we got */
-	g_list_free(list);
+	g_free(statuses);
 }
 
 /* Link quality estimate filter coefficient */
@@ -398,46 +400,50 @@ static void janus_rtcp_rr_update_stats(rtcp_context *ctx, janus_report_block rb)
 	g_atomic_int_set(&ctx->sent_packets_since_last_rr, 0);
 }
 
+/* Helper to handle a report block, which can be carried by both SR and RR */
+static void janus_rtcp_incoming_report_block(janus_rtcp_context *ctx, janus_report_block *rb) {
+	double jitter = (double)ntohl(rb->jitter);
+	uint32_t fraction = ntohl(rb->flcnpl) >> 24;
+	int32_t total = ntohl(rb->flcnpl) & 0x00FFFFFF;
+	/* Sign extend from 24 to 32 bits */
+	total = (int32_t)(((uint32_t)total << 8)) >> 8;
+	JANUS_LOG(LOG_HUGE, "jitter=%f, fraction=%"SCNu32", loss=%d\n", jitter, fraction, total);
+	ctx->lost_remote = total;
+	ctx->jitter_remote = jitter;
+	janus_rtcp_rr_update_stats(ctx, *rb);
+	/* FIXME Compute round trip time */
+	uint32_t lsr = ntohl(rb->lsr);
+	uint32_t dlsr = ntohl(rb->delay);
+	if(lsr == 0)	/* Not enough info yet */
+		return;
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	uint32_t s = tv.tv_sec + 2208988800u;
+	uint32_t u = tv.tv_usec;
+	uint32_t f = (u << 12) + (u << 8) - ((u * 3650) >> 6);
+	uint32_t ntp_ts_msw = s;
+	uint32_t ntp_ts_lsw = f;
+	uint64_t temp = ((uint64_t)ntp_ts_msw << 32 ) | ntp_ts_lsw;
+	uint32_t a = (uint32_t)(temp >> 16);
+	uint32_t rtt = a - lsr - dlsr;
+	uint32_t rtt_msw = (rtt & 0xFFFF0000) >> 16;
+	uint32_t rtt_lsw = rtt & 0x0000FFFF;
+	tv.tv_sec = rtt_msw;
+	tv.tv_usec = (rtt_lsw * 15625) >> 10;
+	ctx->rtt = tv.tv_sec*1000 + tv.tv_usec/1000;	/* We need milliseconds */
+	ctx->rtt_ntp = a;
+	ctx->rtt_lsr = lsr;
+	ctx->rtt_dlsr = dlsr;
+	JANUS_LOG(LOG_HUGE, "rtt=%"SCNu32"\n", ctx->rtt);
+}
+
 /* Helper to handle an incoming RR: triggered by a call to janus_rtcp_fix_ssrc with fixssrc=0 */
 static void janus_rtcp_incoming_rr(janus_rtcp_context *ctx, janus_rtcp_rr *rr) {
 	if(ctx == NULL)
 		return;
 	/* FIXME Check the Record Blocks */
-	if(rr->header.rc > 0) {
-		double jitter = (double)ntohl(rr->rb[0].jitter);
-		uint32_t fraction = ntohl(rr->rb[0].flcnpl) >> 24;
-		int32_t total = ntohl(rr->rb[0].flcnpl) & 0x00FFFFFF;
-		/* Sign extend from 24 to 32 bits */
-		total = (int32_t)(((uint32_t)total << 8)) >> 8;
-		JANUS_LOG(LOG_HUGE, "jitter=%f, fraction=%"SCNu32", loss=%d\n", jitter, fraction, total);
-		ctx->lost_remote = total;
-		ctx->jitter_remote = jitter;
-		janus_rtcp_rr_update_stats(ctx, rr->rb[0]);
-		/* FIXME Compute round trip time */
-		uint32_t lsr = ntohl(rr->rb[0].lsr);
-		uint32_t dlsr = ntohl(rr->rb[0].delay);
-		if(lsr == 0)	/* Not enough info yet */
-			return;
-		struct timeval tv;
-		gettimeofday(&tv, NULL);
-		uint32_t s = tv.tv_sec + 2208988800u;
-		uint32_t u = tv.tv_usec;
-		uint32_t f = (u << 12) + (u << 8) - ((u * 3650) >> 6);
-		uint32_t ntp_ts_msw = s;
-		uint32_t ntp_ts_lsw = f;
-		uint64_t temp = ((uint64_t)ntp_ts_msw << 32 ) | ntp_ts_lsw;
-		uint32_t a = (uint32_t)(temp >> 16);
-		uint32_t rtt = a - lsr - dlsr;
-		uint32_t rtt_msw = (rtt & 0xFFFF0000) >> 16;
-		uint32_t rtt_lsw = rtt & 0x0000FFFF;
-		tv.tv_sec = rtt_msw;
-		tv.tv_usec = (rtt_lsw * 15625) >> 10;
-		ctx->rtt = tv.tv_sec*1000 + tv.tv_usec/1000;	/* We need milliseconds */
-		ctx->rtt_ntp = a;
-		ctx->rtt_lsr = lsr;
-		ctx->rtt_dlsr = dlsr;
-		JANUS_LOG(LOG_HUGE, "rtt=%"SCNu32"\n", ctx->rtt);
-	}
+	if(rr->header.rc > 0)
+		janus_rtcp_incoming_report_block(ctx, &rr->rb[0]);
 }
 
 gboolean janus_rtcp_check_len(janus_rtcp_header *rtcp, int len) {
@@ -876,6 +882,8 @@ int janus_rtcp_process_incoming_rtp(janus_rtcp_context *ctx, char *packet, int l
 		GPOINTER_TO_UINT(g_hash_table_lookup(clock_rates, GINT_TO_POINTER(pt))) : 0;
 	if(clock_rate > 0 && ctx->tb != clock_rate)
 		ctx->tb = clock_rate;
+	if(ctx->tb == 0)
+		return -1;
 	/* Now parse this RTP packet header and update the rtcp_context instance */
 	uint16_t seq_number = ntohs(rtp->seq_number);
 	gboolean first_pkt = FALSE;

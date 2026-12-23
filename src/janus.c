@@ -315,6 +315,10 @@ static gboolean hide_dependencies = FALSE;
 /* Whether handles may request a custom RTP port sub-range on attach (default off) */
 static gboolean rtp_port_range_perhandle_override = FALSE;
 
+/* By default the "info" endpoint is unauthenticated, but operators who want
+ * to reduce server fingerprinting can require auth to access it */
+static gboolean restrict_info_api = FALSE;
+
 /* By default we do not exit if a shared library cannot be loaded or is missing an expected symbol */
 static gboolean exit_on_dl_error = FALSE;
 
@@ -1116,6 +1120,14 @@ int janus_process_incoming_request(janus_request *request) {
 	if(session_id == 0 && handle_id == 0) {
 		/* Can only be a 'Create new session', a 'Get info' or a 'Ping/Pong' request */
 		if(!strcasecmp(message_text, "info")) {
+			if(restrict_info_api) {
+				/* Info endpoint is restricted: require a valid secret or token */
+				ret = janus_request_check_secret(request, session_id, transaction_text);
+				if(ret != 0) {
+					ret = janus_process_error(request, session_id, transaction_text, JANUS_ERROR_UNAUTHORIZED, NULL);
+					goto jsondone;
+				}
+			}
 			ret = janus_process_success(request, janus_info(transaction_text));
 			goto jsondone;
 		}
@@ -1556,7 +1568,7 @@ int janus_process_incoming_request(janus_request *request) {
 			janus_dtls_role peer_dtls_role = JANUS_DTLS_ROLE_ACTPASS;
 			int audio = 0, video = 0, data = 0;
 			janus_sdp *parsed_sdp = janus_sdp_preparse(handle, jsep_sdp, error_str, sizeof(error_str),
-				(offer && !renegotiation ? &peer_dtls_role : NULL), &audio, &video, &data);
+				TRUE, (offer && !renegotiation ? &peer_dtls_role : NULL), &audio, &video, &data);
 			if(parsed_sdp == NULL) {
 				/* Invalid SDP */
 				ret = janus_process_error_string(request, session_id, transaction_text, JANUS_ERROR_JSEP_INVALID_SDP, error_str);
@@ -3820,7 +3832,7 @@ json_t *janus_plugin_handle_sdp(janus_plugin_session *plugin_session, janus_plug
 	char error_str[512];
 	error_str[0] = '\0';
 	int audio = 0, video = 0, data = 0;
-	janus_sdp *parsed_sdp = janus_sdp_preparse(ice_handle, sdp, error_str, sizeof(error_str), NULL, &audio, &video, &data);
+	janus_sdp *parsed_sdp = janus_sdp_preparse(ice_handle, sdp, error_str, sizeof(error_str), FALSE, NULL, &audio, &video, &data);
 	if(parsed_sdp == NULL) {
 		JANUS_LOG(LOG_ERR, "[%"SCNu64"] Couldn't parse SDP... %s\n", ice_handle->handle_id, error_str);
 		return NULL;
@@ -4524,6 +4536,20 @@ gboolean janus_plugin_auth_signature_contains(janus_plugin *plugin, const char *
 
 /* Main */
 gint main(int argc, char *argv[]) {
+#if defined(__linux__)
+	{
+		/* Some libcs (musl: 128 KB) give new threads a stack too small for jansson's
+		 * 2048-level nesting limit. Raise the default, never lower it. */
+		pthread_attr_t attr;
+		size_t size = 0;
+		if(pthread_getattr_default_np(&attr) == 0) {
+			if(pthread_attr_getstacksize(&attr, &size) == 0 && size < 512 * 1024 &&
+					pthread_attr_setstacksize(&attr, 512 * 1024) == 0)
+				pthread_setattr_default_np(&attr);
+			pthread_attr_destroy(&attr);
+		}
+	}
+#endif
 	/* Core dumps may be disallowed by parent of this process; change that */
 	struct rlimit core_limits;
 	core_limits.rlim_cur = core_limits.rlim_max = RLIM_INFINITY;
@@ -4983,6 +5009,8 @@ gint main(int argc, char *argv[]) {
 		janus_config_add(config, config_general, janus_config_item_create("token_auth", "true"));
 	if(options.token_auth_secret)
 		janus_config_add(config, config_general, janus_config_item_create("token_auth_secret", options.token_auth_secret));
+	if(options.restrict_info_api)
+		janus_config_add(config, config_general, janus_config_item_create("restrict_info_api", "true"));
 	if(options.no_webrtc_encryption)
 		janus_config_add(config, config_general, janus_config_item_create("no_webrtc_encryption", "true"));
 	if(options.cert_pem)
@@ -4993,7 +5021,7 @@ gint main(int argc, char *argv[]) {
 		janus_config_add(config, config_certs, janus_config_item_create("cert_pwd", options.cert_pwd));
 	if(options.stun_server) {
 		/* Split in server and port (if port missing, use 3478 as default) */
-		char *stunport = strrchr(options.stun_server, ':');
+		char *stunport = (char *)strrchr(options.stun_server, ':');
 		if(stunport != NULL) {
 			*stunport = '\0';
 			stunport++;
@@ -5226,6 +5254,14 @@ gint main(int argc, char *argv[]) {
 	item = janus_config_get(config, config_general, janus_config_type_item, "hide_dependencies");
 	if(item && item->value && janus_is_true(item->value))
 		hide_dependencies = TRUE;
+	/* Check if the "info" endpoint should require authentication */
+	item = janus_config_get(config, config_general, janus_config_type_item, "restrict_info_api");
+	if(item && item->value && janus_is_true(item->value)) {
+		restrict_info_api = TRUE;
+		if(api_secret == NULL && !janus_auth_is_enabled()) {
+			JANUS_LOG(LOG_WARN, "restrict_info_api is enabled, but neither api_secret nor token_auth is configured: the \"info\" endpoint will remain accessible to all\n");
+		}
+	}
 
 	/* Setup ICE stuff (e.g., checking if the provided STUN server is correct) */
 	char *stun_server = NULL, *turn_server = NULL;
@@ -5248,7 +5284,7 @@ gint main(int argc, char *argv[]) {
 	item = janus_config_get(config, config_media, janus_config_type_item, "rtp_port_range");
 	if(item && item->value) {
 		/* Split in min and max port */
-		char *maxport = strrchr(item->value, '-');
+		char *maxport = (char *)strrchr(item->value, '-');
 		if(maxport != NULL) {
 			*maxport = '\0';
 			maxport++;
@@ -5595,7 +5631,11 @@ gint main(int argc, char *argv[]) {
 	item = janus_config_get(config, config_certs, janus_config_type_item, "dtls_accept_selfsigned");
 	if(item && item->value)
 		dtls_accept_selfsigned = janus_is_true(item->value);
-	if(janus_dtls_srtp_init(server_pem, server_key, password, dtls_ciphers, dtls_timeout, rsa_private_key, dtls_accept_selfsigned) < 0) {
+	gboolean dtls_pqc = FALSE;
+	item = janus_config_get(config, config_certs, janus_config_type_item, "dtls_pqc");
+	if(item && item->value)
+		dtls_pqc = janus_is_true(item->value);
+	if(janus_dtls_srtp_init(server_pem, server_key, password, dtls_ciphers, dtls_timeout, rsa_private_key, dtls_accept_selfsigned, dtls_pqc) < 0) {
 		janus_options_destroy();
 		exit(1);
 	}

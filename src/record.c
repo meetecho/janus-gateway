@@ -87,6 +87,10 @@ janus_recorder *janus_recorder_create(const char *dir, const char *codec, const 
 	return janus_recorder_create_full(dir, codec, NULL, filename);
 }
 janus_recorder *janus_recorder_create_full(const char *dir, const char *codec, const char *fmtp, const char *filename) {
+	if(filename != NULL && strstr(filename, "../") != NULL) {
+		JANUS_LOG(LOG_ERR, "Can't use relative paths in recording filenames\n");
+		return NULL;
+	}
 	janus_recorder_medium type = JANUS_RECORDER_AUDIO;
 	if(codec == NULL) {
 		JANUS_LOG(LOG_ERR, "Missing codec information\n");
@@ -181,25 +185,34 @@ janus_recorder *janus_recorder_create_full(const char *dir, const char *codec, c
 		}
 	}
 	char newname[1024];
-	memset(newname, 0, 1024);
+	size_t nlen = sizeof(newname);
+	memset(newname, 0, nlen);
+	int s = 0;
 	if(rec_file == NULL) {
 		/* Choose a random username */
 		if(!rec_tempname) {
 			/* Use .mjr as an extension right away */
-			g_snprintf(newname, 1024, "janus-recording-%"SCNu32".mjr", janus_random_uint32());
+			s = g_snprintf(newname, nlen, "janus-recording-%"SCNu32".mjr", janus_random_uint32());
 		} else {
 			/* Append the temporary extension to .mjr, we'll rename when closing */
-			g_snprintf(newname, 1024, "janus-recording-%"SCNu32".mjr.%s", janus_random_uint32(), rec_tempext);
+			s = g_snprintf(newname, nlen, "janus-recording-%"SCNu32".mjr.%s", janus_random_uint32(), rec_tempext);
 		}
 	} else {
 		/* Just append the extension */
 		if(!rec_tempname) {
 			/* Use .mjr as an extension right away */
-			g_snprintf(newname, 1024, "%s.mjr", rec_file);
+			s = g_snprintf(newname, nlen, "%s.mjr", rec_file);
 		} else {
 			/* Append the temporary extension to .mjr, we'll rename when closing */
-			g_snprintf(newname, 1024, "%s.mjr.%s", rec_file, rec_tempext);
+			s = g_snprintf(newname, nlen, "%s.mjr.%s", rec_file, rec_tempext);
 		}
+	}
+	if(s >= (int)nlen) {
+		JANUS_LOG(LOG_ERR, "Filename too long\n");
+		janus_recorder_destroy(rc);
+		g_free(copy_for_parent);
+		g_free(copy_for_base);
+		return NULL;
 	}
 	/* Try opening the file now */
 	if(rec_dir == NULL) {
@@ -214,8 +227,16 @@ janus_recorder *janus_recorder_create_full(const char *dir, const char *codec, c
 		rc->file = fopen(newname, "wb");
 	} else {
 		char path[1024];
-		memset(path, 0, 1024);
-		g_snprintf(path, 1024, "%s/%s", rec_dir, newname);
+		size_t plen = sizeof(path);
+		memset(path, 0, plen);
+		s = g_snprintf(path, plen, "%s/%s", rec_dir, newname);
+		if(s >= (int)plen) {
+			JANUS_LOG(LOG_ERR, "Filename too long\n");
+			janus_recorder_destroy(rc);
+			g_free(copy_for_parent);
+			g_free(copy_for_base);
+			return NULL;
+		}
 		/* Make sure folder to save to is not protected */
 		if(janus_is_folder_protected(path)) {
 			JANUS_LOG(LOG_ERR, "Target recording path '%s' is in protected folder...\n", path);
@@ -348,6 +369,16 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 		janus_mutex_unlock_nodebug(&recorder->mutex);
 		return -5;
 	}
+	/* The frame length is saved to the .mjr file as a 16-bit value, so drop
+	 * the frame if it (plus the timing info we prepend to data frames)
+	 * wouldn't fit there: a truncated length desyncs the whole file */
+	size_t frame_len = length + (recorder->type == JANUS_RECORDER_DATA ? sizeof(gint64) : 0);
+	if(frame_len > UINT16_MAX) {
+		JANUS_LOG(LOG_WARN, "Frame too large to be saved in a .mjr file (%zu > %d bytes), dropping it\n",
+			frame_len, UINT16_MAX);
+		janus_mutex_unlock_nodebug(&recorder->mutex);
+		return -7;
+	}
 	gint64 now = janus_get_monotonic_time();
 	if(!g_atomic_int_get(&recorder->header)) {
 		/* Write info header as a JSON formatted info */
@@ -401,7 +432,16 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 			janus_mutex_unlock_nodebug(&recorder->mutex);
 			return -5;
 		}
-		uint16_t info_bytes = htons(strlen(info_text));
+		size_t info_len = strlen(info_text);
+		if(info_len > UINT16_MAX) {
+			/* The info header length is a 16-bit value as well */
+			JANUS_LOG(LOG_ERR, "Info header too large to be saved in a .mjr file (%zu > %d bytes)...\n",
+				info_len, UINT16_MAX);
+			free(info_text);
+			janus_mutex_unlock_nodebug(&recorder->mutex);
+			return -5;
+		}
+		uint16_t info_bytes = htons(info_len);
 		size_t res = fwrite(&info_bytes, sizeof(uint16_t), 1, recorder->file);
 		if(res != 1) {
 			JANUS_LOG(LOG_WARN, "Couldn't write size of JSON header in .mjr file (%zu != %zu, %s), expect issues post-processing\n",
@@ -430,7 +470,7 @@ int janus_recorder_save_frame(janus_recorder *recorder, char *buffer, uint lengt
 		JANUS_LOG(LOG_WARN, "Couldn't write frame timestamp in .mjr file (%zu != %zu, %s), expect issues post-processing\n",
 			res, sizeof(uint32_t), g_strerror(errno));
 	}
-	uint16_t header_bytes = htons(recorder->type == JANUS_RECORDER_DATA ? (length+sizeof(gint64)) : length);
+	uint16_t header_bytes = htons(frame_len);
 	res = fwrite(&header_bytes, sizeof(uint16_t), 1, recorder->file);
 	if(res != 1) {
 		JANUS_LOG(LOG_WARN, "Couldn't write size of frame in .mjr file (%zu != %zu, %s), expect issues post-processing\n",

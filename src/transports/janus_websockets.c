@@ -101,6 +101,8 @@ janus_transport *create(void) {
 	return &janus_websockets_transport;
 }
 
+#define JANUS_WEBSOCKETS_DEFAULT_MAX_MESSAGE_SIZE (1024 * 1024)
+static uint32_t max_msg_size = JANUS_WEBSOCKETS_DEFAULT_MAX_MESSAGE_SIZE;
 
 /* Useful stuff */
 static gint initialized = 0, stopping = 0;
@@ -126,6 +128,7 @@ static struct janus_json_parameter configure_parameters[] = {
 	{"events", JANUS_JSON_BOOL, 0},
 	{"json", JSON_STRING, 0},
 	{"logging", JSON_STRING, 0},
+	{"max_msg_size", JSON_INTEGER, JANUS_JSON_PARAM_POSITIVE},
 };
 /* Error codes (for the tweaking and queries via Admin API) */
 #define JANUS_WEBSOCKETS_ERROR_INVALID_REQUEST		411
@@ -326,8 +329,8 @@ static char *janus_websockets_get_interface_name(const char *ip) {
 	return NULL;
 }
 
-/* Custom Access-Control-Allow-Origin value, if specified */
-static char *allow_origin = NULL;
+/* Accepted origins, if specified */
+static GHashTable *allow_origin = NULL;
 static gboolean enforce_cors = FALSE;
 
 /* WebSockets ACL list for both Janus and Admin API */
@@ -696,8 +699,29 @@ int janus_websockets_init(janus_transport_callbacks *callback, const char *confi
 		/* Any custom value for the Access-Control-Allow-Origin header? */
 		item = janus_config_get(config, config_cors, janus_config_type_item, "allow_origin");
 		if(item && item->value) {
-			allow_origin = g_strdup(item->value);
-			JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", allow_origin);
+			/* Legacy syntax: allow_origin is an array, now */
+			JANUS_LOG(LOG_WARN, "Deprecated syntax: allow_origin is an array now, update the .jcfg file\n");
+			allow_origin = g_hash_table_new_full(g_str_hash, g_str_equal, (GDestroyNotify)g_free, NULL);
+			g_hash_table_insert(allow_origin, g_strdup(item->value), GUINT_TO_POINTER(1));
+			JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", item->value);
+		} else {
+			item = janus_config_get(config, config_cors, janus_config_type_array, "allow_origin");
+			if(item != NULL) {
+				GList *ol = item->list;
+				while(ol) {
+					janus_config_item *m = (janus_config_item *)ol->data;
+					if(m == NULL || m->type != janus_config_type_item || m->value == NULL) {
+						JANUS_LOG(LOG_WARN, "  -- Invalid allow_origin item (not a string?), skipping...\n");
+						ol = ol->next;
+						continue;
+					}
+					if(allow_origin == NULL)
+						allow_origin = g_hash_table_new_full(g_str_hash, g_str_equal, (GDestroyNotify)g_free, NULL);
+					g_hash_table_insert(allow_origin, g_strdup(m->value), GUINT_TO_POINTER(1));
+					JANUS_LOG(LOG_INFO, "Restricting Access-Control-Allow-Origin to '%s'\n", m->value);
+					ol = ol->next;
+				}
+			}
 		}
 		if(allow_origin != NULL) {
 			item = janus_config_get(config, config_cors, janus_config_type_item, "enforce_cors");
@@ -705,6 +729,13 @@ int janus_websockets_init(janus_transport_callbacks *callback, const char *confi
 				enforce_cors = TRUE;
 				JANUS_LOG(LOG_INFO, "Going to enforce CORS by rejecting WebSocket connections\n");
 			}
+		}
+
+		/* Check if there are limits on the size of incoming messages  */
+		item = janus_config_get(config, config_general, janus_config_type_item, "max_msg_size");
+		if(item && item->value && janus_string_to_uint32(item->value, &max_msg_size) < 0) {
+			JANUS_LOG(LOG_ERR, "Invalid max_msg_size (%s), falling back to default\n", item->value);
+			max_msg_size = JANUS_WEBSOCKETS_DEFAULT_MAX_MESSAGE_SIZE;
 		}
 
 		/* Check if we need to enable the transport level ping/pong mechanism */
@@ -838,8 +869,13 @@ void janus_websockets_destroy(void) {
 	janus_mutex_unlock(&writable_mutex);
 #endif
 
+	if(allow_origin)
+		g_hash_table_unref(allow_origin);
+	allow_origin = NULL;
+	janus_mutex_lock(&access_list_mutex);
 	g_list_free_full(janus_websockets_access_list, (GDestroyNotify)g_free);
 	g_list_free_full(janus_websockets_admin_access_list, (GDestroyNotify)g_free);
+	janus_mutex_unlock(&access_list_mutex);
 
 	g_atomic_int_set(&initialized, 0);
 	g_atomic_int_set(&stopping, 0);
@@ -889,10 +925,12 @@ static void janus_websockets_destroy_client(
 	ws_client->buflen = 0;
 	ws_client->bufpending = 0;
 	ws_client->bufoffset = 0;
-	janus_mutex_unlock(&ws_client->ts->mutex);
+	janus_transport_session* ts = ws_client->ts;
+	ws_client->ts = NULL;
+	janus_mutex_unlock(&ts->mutex);
 	/* Notify core */
-	gateway->transport_gone(&janus_websockets_transport, ws_client->ts);
-	janus_transport_session_destroy(ws_client->ts);
+	gateway->transport_gone(&janus_websockets_transport, ts);
+	janus_transport_session_destroy(ts);
 }
 
 int janus_websockets_get_api_compatibility(void) {
@@ -1094,6 +1132,11 @@ json_t *janus_websockets_query_transport(json_t *request) {
 			JANUS_LOG(LOG_INFO, "libwebsockets logging: %d\n", ws_log_level);
 			lws_set_log_level(ws_log_level, janus_websockets_log_emit_function);
 		}
+		json_t *limit = json_object_get(request, "max_msg_size");
+		if(limit != NULL) {
+			max_msg_size = json_integer_value(limit);
+			JANUS_LOG(LOG_INFO, "Updated WebSocket transport max_msg_size: %"SCNu32"\n", max_msg_size);
+		}
 	} else if(!strcasecmp(request_text, "connections")) {
 		/* Return the number of active connections currently handled by the plugin */
 		json_object_set_new(response, "result", json_integer(200));
@@ -1266,12 +1309,6 @@ static int janus_websockets_common_callback(
 					return 1;
 			} else {
 				/* Return the configured origin in the header */
-				if(lws_add_http_header_by_name(wsi,
-						(unsigned char *)"Access-Control-Allow-Origin:",
-						(unsigned char *)allow_origin, strlen(allow_origin),
-						(unsigned char **)&args->p,
-						(unsigned char *)args->p + args->max_len))
-					return 1;
 				char origin[256], headers[256], methods[256];
 				origin[0] = '\0';
 				headers[0] = '\0';
@@ -1304,12 +1341,17 @@ static int janus_websockets_common_callback(
 				}
 #endif
 				/* WebSockets are not bound by CORS, but we can enforce this */
-				if(enforce_cors) {
-					if(strlen(origin) == 0 || strstr(origin, allow_origin) != origin) {
-						JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
-						return -1;
-					}
+				gboolean invalid_origin = (strlen(origin) == 0 || g_hash_table_lookup(allow_origin, origin) == NULL);
+				if(enforce_cors && invalid_origin) {
+					JANUS_LOG(LOG_ERR, "[%s-%p] Invalid origin, rejecting...\n", log_prefix, wsi);
+					return -1;
 				}
+				if(!invalid_origin && lws_add_http_header_by_name(wsi,
+						(unsigned char *)"Access-Control-Allow-Origin:",
+						(unsigned char *)origin, strlen(origin),
+						(unsigned char **)&args->p,
+						(unsigned char *)args->p + args->max_len))
+					return 1;
 			}
 			return 0;
 		}
@@ -1327,7 +1369,14 @@ static int janus_websockets_common_callback(
 #endif
 			size_t incoming_length;
 			/* Is this a new message, or part of a fragmented one? */
+			const size_t offset = ws_client->incoming ? strlen(ws_client->incoming) : 0;
 			const size_t remaining = lws_remaining_packet_payload(wsi);
+			/* Check the message limits, if configured */
+			if(max_msg_size > 0 && (offset + remaining) > max_msg_size) {
+				JANUS_LOG(LOG_ERR, "[%s-%p] Rejected WebSocket message larger than the configured limit (%zu > %"SCNu32" bytes)\n",
+					 log_prefix, wsi, offset + remaining, max_msg_size);
+				return -1;
+			}
 			if(ws_client->incoming == NULL) {
 				JANUS_LOG(LOG_HUGE, "[%s-%p] First fragment: %zu bytes, %zu remaining\n", log_prefix, wsi, len, remaining);
 				ws_client->incoming = g_malloc(len+1);
@@ -1336,7 +1385,6 @@ static int janus_websockets_common_callback(
 				ws_client->incoming[incoming_length] = '\0';
 				JANUS_LOG(LOG_HUGE, "%s\n", ws_client->incoming);
 			} else {
-				size_t offset = strlen(ws_client->incoming);
 				JANUS_LOG(LOG_HUGE, "[%s-%p] Appending fragment: offset %zu, %zu bytes, %zu remaining\n", log_prefix, wsi, offset, len, remaining);
 				ws_client->incoming = g_realloc(ws_client->incoming, offset+len+1);
 				memcpy(ws_client->incoming+offset, in, len);

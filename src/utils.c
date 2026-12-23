@@ -249,7 +249,7 @@ char *janus_string_replace(char *message, const char *old_string, const char *ne
 			tmp = strstr(pos, old_string);
 			pos = tmp;
 		}
-		uint16_t old_stringlen = strlen(outgoing)+1, new_stringlen = old_stringlen + diff*counter;
+		size_t old_stringlen = strlen(outgoing)+1, new_stringlen = old_stringlen + diff*counter;
 		if(diff > 0) {	/* Resize now */
 			tmp = g_realloc(outgoing, new_stringlen);
 			outgoing = tmp;
@@ -258,13 +258,13 @@ char *janus_string_replace(char *message, const char *old_string, const char *ne
 		pos = strstr(outgoing, old_string);
 		while(pos) {
 			if(diff > 0) {	/* Move to the right (new_string is larger than old_string) */
-				uint16_t len = strlen(pos)+1;
+				size_t len = strlen(pos)+1;
 				memmove(pos + diff, pos, len);
 				memcpy(pos, new_string, strlen(new_string));
 				pos += strlen(new_string);
 				tmp = strstr(pos, old_string);
 			} else {	/* Move to the left (new_string is smaller than old_string) */
-				uint16_t len = strlen(pos - diff)+1;
+				size_t len = strlen(pos - diff)+1;
 				memmove(pos, pos - diff, len);
 				memcpy(pos, new_string, strlen(new_string));
 				pos += strlen(old_string);
@@ -424,7 +424,7 @@ int janus_get_codec_pt(const char *sdp, const char *codec) {
 	/* Look for the mapping */
 	const char *line = strstr(sdp, video ? "m=video" : "m=audio");
 	while(line) {
-		char *next = strchr(line, '\n');
+		char *next = (char *)strchr(line, '\n');
 		if(next) {
 			*next = '\0';
 			if(strstr(line, "a=rtpmap") && strstr(line, format)) {
@@ -466,7 +466,7 @@ const char *janus_get_codec_from_pt(const char *sdp, int pt) {
 	g_snprintf(rtpmap, 50, "a=rtpmap:%d ", pt);
 	const char *line = strstr(sdp, "m=");
 	while(line) {
-		char *next = strchr(line, '\n');
+		char *next = (char *)strchr(line, '\n');
 		if(next) {
 			*next = '\0';
 			if(strstr(line, rtpmap)) {
@@ -591,10 +591,35 @@ gboolean janus_is_folder_protected(const char *path) {
 	/* Resolve the pathname to its real path first */
 	char resolved[PATH_MAX+1];
 	resolved[0] = '\0';
-	if(realpath(path, resolved) == NULL && errno != ENOENT) {
-		JANUS_LOG(LOG_ERR, "Error resolving path '%s'... %d (%s)\n",
-			path, errno, g_strerror(errno));
-		return TRUE;
+	if(realpath(path, resolved) == NULL) {
+		if(errno != ENOENT) {
+			JANUS_LOG(LOG_ERR, "Error resolving path '%s'... %d (%s)\n",
+				path, errno, g_strerror(errno));
+			return TRUE;
+		}
+		/* The target doesn't exist yet: not all libc implementations (e.g., musl)
+		 * fill the buffer on failure, so resolve the closest existing parent instead */
+		char *parent = g_strdup(path);
+		resolved[0] = '\0';
+		while(resolved[0] == '\0') {
+			char *slash = strrchr(parent, '/');
+			if(slash == NULL || slash == parent) {
+				/* Nothing left to strip, resolve what remains */
+				if(slash == parent && parent[1] != '\0')
+					parent[1] = '\0';
+				if(realpath(slash == parent ? parent : ".", resolved) == NULL) {
+					g_free(parent);
+					return TRUE;
+				}
+				break;
+			}
+			*slash = '\0';
+			if(realpath(parent, resolved) == NULL && errno != ENOENT) {
+				g_free(parent);
+				return TRUE;
+			}
+		}
+		g_free(parent);
 	}
 	/* Traverse the list of protected folders to see if any match */
 	janus_mutex_lock(&pf_mutex);
@@ -921,17 +946,31 @@ gboolean janus_av1_is_keyframe(const char *buffer, int len) {
 }
 
 gboolean janus_h265_is_keyframe(const char *buffer, int len) {
-	if(!buffer || len < 2)
+	if(!buffer || len < 3)
 		return FALSE;
-	/* Parse the NAL unit */
 	uint16_t unit = 0;
 	memcpy(&unit, buffer, sizeof(uint16_t));
 	unit = ntohs(unit);
 	uint8_t type = (unit & 0x7E00) >> 9;
-	if(type == 32 || type == 33 || type == 34 || type == 16 || type == 17 || type == 18 || type == 19 || type == 20 || type == 21) {
-		/* FIXME We return TRUE for more than just VPS and SPS, as
-		 * suggested in https://github.com/meetecho/janus-gateway/issues/2323 */
+	if((type >= 16 && type <= 21) || (type >= 32 && type <= 34))
 		return TRUE;
+
+	/* Aggregation Packet (Safari) */
+	if(type == 48 && len >= 6) {
+		uint16_t inner_unit = 0;
+		memcpy(&inner_unit, buffer + 4, sizeof(uint16_t));
+		inner_unit = ntohs(inner_unit);
+		uint8_t inner_type = (inner_unit & 0x7E00) >> 9;
+		if((inner_type >= 16 && inner_type <= 21) || (inner_type >= 32 && inner_type <= 34))
+			return TRUE;
+	}
+	/* Fragmentation Unit (Chrome/Firefox) */
+	if(type == 49 && len >= 3) {
+		uint8_t fu_header = (uint8_t)buffer[2];
+		gboolean start_bit = (fu_header & 0x80);
+		uint8_t real_type = (fu_header & 0x1F);
+		if(start_bit && ((real_type >= 16 && real_type <= 21) || (real_type >= 32 && real_type <= 34)))
+			return TRUE;
 	}
 	return FALSE;
 }
@@ -1461,13 +1500,9 @@ size_t janus_gzip_compress(int compression, char *text, size_t tlen, char *compr
 	}
 	/* Deflate the string */
 	res = deflate(&zs, Z_FINISH);
+	(void)deflateEnd(&zs);
 	if(res != Z_STREAM_END) {
 		JANUS_LOG(LOG_ERR, "deflate error: %d\n", res);
-		return 0;
-	}
-	res = deflateEnd(&zs);
-	if(res != Z_OK) {
-		JANUS_LOG(LOG_ERR, "deflateEnd error: %d\n", res);
 		return 0;
 	}
 

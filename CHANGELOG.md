@@ -3,6 +3,108 @@
 All notable changes to this project will be documented in this file.
 
 
+## [v1.4.7] - 2026-12-18
+
+- Firefox fix: always parse session-level attributes (thanks @trowski!) [[PR-3761](https://github.com/meetecho/janus-gateway/pull/3761)]
+
+## [v1.4.6] - 2026-12-17
+
+- [**SEC**] Fixed VideoRoom crash when handling unexpected SDPs (reported by @immanuwell and @Be33eD) [[PR-3744](https://github.com/meetecho/janus-gateway/pull/3744)]
+- [**SEC**] Fixed AudioBridge crash when processing unusual hangups (reported by @Be33eD) [[PR-3745](https://github.com/meetecho/janus-gateway/pull/3745)]
+- [**SEC**] Added missing NULL check in Streaming plugin (reported by @LH-GWAN) [[PR-3746](https://github.com/meetecho/janus-gateway/pull/3746)]
+- [**SEC**] Make resampling buffers for RNNoise in AudioBridge always large enough (reported by @D7EAD) [[PR-3747](https://github.com/meetecho/janus-gateway/pull/3747)]
+- [**SEC**] Add some limitations to the size of RTP packets plugins can send (reported by @fizzbeom) [[PR-3576](https://github.com/meetecho/janus-gateway/pull/3756)]
+- [**SEC**] Allow configuration of multiple Origins in HTTP and WebSocket transport plugins [[PR-3757](https://github.com/meetecho/janus-gateway/pull/3757)]
+- Fixed default groups used in DTLS (thanks @fippo!) [[PR-3749](https://github.com/meetecho/janus-gateway/pull/3749)]
+- Sped up TWCC feedback parsing (thanks @fippo!) [[PR-3755](https://github.com/meetecho/janus-gateway/pull/3755)]
+- Reject .mjr frames that don't fit the 16-bit length field (thanks @nishat-06!) [[PR-3754](https://github.com/meetecho/janus-gateway/pull/3754)]
+- Add more checks to validate SDP before processing it [[PR-3760](https://github.com/meetecho/janus-gateway/pull/3760)]
+- Fixed potential crash in VideoRoom (thanks @petarminchev!) [[PR-3742](https://github.com/meetecho/janus-gateway/pull/3742)]
+- Fixed denoising in AudioBridge when using G.711 [[Issue-3750](https://github.com/meetecho/janus-gateway/issues/3750)]
+- Fix RTSP SDP parsing in the Streaming plugin [[PR-3759](https://github.com/meetecho/janus-gateway/pull/3759)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+
+## [v1.4.5] - 2026-11-30
+
+- [**SEC**] Increase thread stack size where needed (e.g., on musl) [[PR-3738](https://github.com/meetecho/janus-gateway/pull/3738)]
+- [**SEC**] Better check on protected folders on some libc (e.g., on musl) [[PR-3739](https://github.com/meetecho/janus-gateway/pull/3739)]
+- [**SEC**] Add a configurable limit on incoming message sizes for HTTP/WebSocket transports [[PR-3740](https://github.com/meetecho/janus-gateway/pull/3740)]
+- [**SEC**] Several fixes related to the management of recordings (reported by Wakefield) [[PR-3741](https://github.com/meetecho/janus-gateway/pull/3741)]
+- Fixed small leak for incomplete PeerConnections
+- Updated function for H.265 keyframe detection [[Issue-3619](https://github.com/meetecho/janus-gateway/issues/3619)]
+- Fixed rare crash in VideoRoom (thanks @petarminchev!) [[PR-3731](https://github.com/meetecho/janus-gateway/pull/3731)]
+- Better management of REFER handles in the SIP plugin (thanks @alepacheco!) [[PR-3701](https://github.com/meetecho/janus-gateway/pull/3701)]
+- Better management of helper sessions in the SIP plugin (thanks @alvm!) [[PR-3732](https://github.com/meetecho/janus-gateway/pull/3732)]
+- Fixed broken incoming DTMF when using SRTP in the SIP plugin (thanks @nishat-06!) [[PR-3736](https://github.com/meetecho/janus-gateway/pull/3736)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+
+## [v1.4.4] - 2026-11-23
+
+- Added new instructions for AI contributions
+- [**SEC**] Validate the RTP header length in one place (reported by @TristanSec, thanks @alepacheco for the fix!) [[PR-3690](https://github.com/meetecho/janus-gateway/pull/3690)]
+- [**SEC**] Check the AV1 Dependency Descriptor length while parsing templates (reported by @TristanSec, thanks @alepacheco for the fix!) [[PR-3691](https://github.com/meetecho/janus-gateway/pull/3691)]
+- Process report blocks for RTCP Sender Reports, when available (thanks @kenangenjac!) [[PR-3702](https://github.com/meetecho/janus-gateway/pull/3702)]
+- Leave enough room for SRTP when needed for RTP forwarders (thanks @alepacheco!) [[PR-3694](https://github.com/meetecho/janus-gateway/pull/3694)]
+- Keep the SVC spatial layer target within the tracked layers (thanks @alepacheco!) [[PR-3692](https://github.com/meetecho/janus-gateway/pull/3692)]
+- Fix SCTP stream ID parity for locally opened data channels (thanks @joelis57!) [[PR-3708](https://github.com/meetecho/janus-gateway/pull/3708)]
+- Add configurable support for DTLS 1.3 post-quantum hybrid X25519MLKEM768 key exchange (thanks @fippo!) [[PR-3722](https://github.com/meetecho/janus-gateway/pull/3722)]
+- Buffer initial DTLS handshake packets (thanks @fippo!) [[PR-3724](https://github.com/meetecho/janus-gateway/pull/3724)]
+- Prevent relative paths in Record&Play (and recorder)
+- Fix rare crash in WebSockets transport (thanks @fabienseznecapizee!) [[Issue-3632](https://github.com/meetecho/janus-gateway/issues/3632)]
+- Fixed rare crash in Streaming plugin when using on-demand mountpoints (thanks @shalseth!) [[PR-3711](https://github.com/meetecho/janus-gateway/pull/3710)]
+- Don't expose new mountpoints and rooms before they're ready (thanks @alepacheco!) [[PR-3697](https://github.com/meetecho/janus-gateway/pull/3697)]
+- Check the AudioBridge sampling rate before creating the room (thanks @alepacheco!) [[PR-3696](https://github.com/meetecho/janus-gateway/pull/3696)]
+- Limit AudioBridge announcement decoding to 20ms per mixer iteration (thanks @alepacheco!) [[PR-3700](https://github.com/meetecho/janus-gateway/pull/3700)]
+- Fix jitter buffer wrapping in AudioBridge (thanks @radojko!) [[PR-3706](https://github.com/meetecho/janus-gateway/pull/3706)]
+- Better cleanup of NUA handles and references in the SIP plugin (thanks @alvm!) [[PR-3669](https://github.com/meetecho/janus-gateway/pull/3669)]
+- Require a user part in the username when registering in the SIP plugin (thanks @alepacheco!) [[PR-3698](https://github.com/meetecho/janus-gateway/pull/3698)]
+- Additional fixes to re-registrations in the SIP plugin (thanks @alepacheco!) [[PR-3699](https://github.com/meetecho/janus-gateway/pull/3699)]
+- Allow separate audio/video negotiation of SRTP in NoSIP plugin [[PR-3718](https://github.com/meetecho/janus-gateway/pull/3718)]
+- Fix TextRoom allowing Janus API usage when it shouldn't (thanks @alepacheco!) [[PR-3695](https://github.com/meetecho/janus-gateway/pull/3695)]
+- Skip Record&Play frames that don't fit the playout buffer (thanks @alepacheco!) [[PR-3693](https://github.com/meetecho/janus-gateway/pull/3693)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+-
+## [v1.4.3] - 2026-10-12
+
+- [**SEC**] Fix potential buffer overflow in Record&Play plugin (reported by AdamKorcz) [[PR-3688](https://github.com/meetecho/janus-gateway/pull/3688)]
+- [**SEC**] Fix master/helper session switch potentially causing a crash in SIP plugin (reported by AdamKorcz) [[PR-3689](https://github.com/meetecho/janus-gateway/pull/3689)]
+- Keep DTLS retransmission timer running after handshake (thanks @fippo!) [[PR-3687](https://github.com/meetecho/janus-gateway/pull/3687)]
+- Enable TWCC feedback for audio-only connections (thanks @SteveMcFarlin!) [[PR-3674](https://github.com/meetecho/janus-gateway/pull/3674)]
+- Avoid discarding NACKs with duplicate queue pops (thanks @chriswiggins!) [[PR-3684](https://github.com/meetecho/janus-gateway/pull/3684)]
+- Added new option to restrict "info" API when using secrets or tokens (thanks @ EricLi-400!) [[PR-3646](https://github.com/meetecho/janus-gateway/pull/3646)]
+- Add optional AudioBridge audio limiter based on AGC2 (thanks @m08pvv!) [[PR-3593](https://github.com/meetecho/janus-gateway/pull/3593)]
+- Add support for outgoing late offers (offerless INVITE) to the SIP plugin [[PR-3660](https://github.com/meetecho/janus-gateway/pull/3660)]
+- Fixed contact header sometimes missing in REFER messages in the SIP plugin
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+
+## [v1.4.2] - 2026-09-23
+
+- [**SEC**] Updated security policy document and added security advisories
+- [**SEC**] Fix AudioBridge recordings bypassing protected folders (reported by Calif.io) [[PR-3676](https://github.com/meetecho/janus-gateway/pull/3676)]
+- [**SEC**] Fix missing protocol allowlist when using libcurl in Streaming/TextRoom plugins (reported by Calif.io) [[PR-3677](https://github.com/meetecho/janus-gateway/pull/3677)]
+- [**SEC**] Better enforcement of max publishers in VideoRoom (reported via VulDB) [[PR-3678](https://github.com/meetecho/janus-gateway/pull/3678)]
+- [**SEC**] Validate list of usernames in TextRoom batch message (reported by Hama1cco) [[PR-3679](https://github.com/meetecho/janus-gateway/pull/3679)]
+- [**SEC**] Use size_t in the strings replace helper (reported by Hama1cco) [[PR-3680](https://github.com/meetecho/janus-gateway/pull/3680)]
+- [**SEC**] Fix removal from wrong hashtable in SIP and NoSIP plugins (reported by Hama1cco!) [[PR-3681](https://github.com/meetecho/janus-gateway/pull/3681)]
+- [**SEC**] Add cap to helper threads in Streaming and VideoRoom plugins (reported by Hama1cco) [[PR-3682](https://github.com/meetecho/janus-gateway/pull/3682)]
+- Reverse the order of SSRC checks when receiving RTCP [[PR-3642](https://github.com/meetecho/janus-gateway/pull/3642)]
+- Fix incorrect reference start time for reclaiming session timeout [[PR-3643](https://github.com/meetecho/janus-gateway/pull/3643)]
+- Reset file any time a new pcap is started, instead of appending
+- Add optional per-handle ICE port range (thanks @Odinvt!) [[PR-3651](https://github.com/meetecho/janus-gateway/pull/3651)]
+- Don't dispose the current agent in the async close callback (thanks @denedenesdenes!) [[PR-3666](https://github.com/meetecho/janus-gateway/pull/3666)]
+- Add support for HMAC-SHA256 when using signed tokens (thanks @mcadecio!) [[PR-3658](https://github.com/meetecho/janus-gateway/pull/3658)]
+- Fixed memory leak when using manual loop allocations (thanks @artmatsak!) [[PR-3665](https://github.com/meetecho/janus-gateway/pull/3665)]
+- Make AudioBridge participant encoder/decoder access thread-safe (thanks @woutd!) [[PR-3606](https://github.com/meetecho/janus-gateway/pull/3606)]
+- Added signed_tokens support to the AudioBridge plugin (thanks @mirkobrankovic82!) [[PR-3635](https://github.com/meetecho/janus-gateway/pull/3635)]
+- Fixed rare crash in AudioBridge plugin (thanks @spscream!) [[PR-3664](https://github.com/meetecho/janus-gateway/pull/3664)]
+- Added option to disable manual injection of SPS/PPS for RTSP servers that put them in the SDP [[PR-3655](https://github.com/meetecho/janus-gateway/pull/3655)]
+- Add support for synchronous RTP forwarder requests to SIP/NoSIP plugins [[PR-3639](https://github.com/meetecho/janus-gateway/pull/3639)]
+- Fixed one way audio after a long hold in the SIP plugin (thanks @edospadoni!) [[PR-3640](https://github.com/meetecho/janus-gateway/pull/3640)]
+- Replace sleep with gcond when creating new stack in SIP plugin (thanks @adnanel!) [[PR-3672](https://github.com/meetecho/janus-gateway/pull/3672)]
+- Fixed missing authentication on challenged REFER in SIP plugin (thanks @ mamdaarbak!) [[PR-3675](https://github.com/meetecho/janus-gateway/pull/3675)]
+- Bind the outgoing queue in the WebSocket event handler (thanks @alvm!)] [[PR-3670](https://github.com/meetecho/janus-gateway/pull/3670)]
+- Other smaller fixes and improvements (thanks to all who contributed pull requests and reported issues!)
+
 ## [v1.4.1] - 2026-04-20
 
 - Fixed a few vulnerability issues (thanks to Haruto Kimura (Stella) and Kelvin Mbogo (Add Content) for reporting them and suggesting fixes!) [[PR-3636](https://github.com/meetecho/janus-gateway/pull/3636)] [[PR-3637](https://github.com/meetecho/janus-gateway/pull/3637)]

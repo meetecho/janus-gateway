@@ -1,5 +1,7 @@
 # events = true|false, whether events should be sent to event handlers
 
 general: {
+	#admin_key = "supersecret"		# If set, recordings can only be started when
+									# sthis admin_key is provided in the request
 	#events = false
 }

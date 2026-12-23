@@ -31,6 +31,10 @@ static AVCodecContext *vEncoder;
 #endif
 static int max_width = 0, max_height = 0, fps = 0;
 
+/* Start code we prefix NAL units with */
+static const uint8_t janus_pp_h265_start_code[] = { 0x00, 0x00, 0x01 };
+static const int janus_pp_h265_start_code_len = sizeof(janus_pp_h265_start_code);
+
 /* Supported target formats */
 static const char *janus_pp_h265_formats[] = {
 	"mp4", "mkv", NULL
@@ -135,36 +139,44 @@ int janus_pp_h265_create(char *destination, char *metadata, gboolean faststart, 
 	return 0;
 }
 
-/* Helpers to decode Exp-Golomb */
-static uint32_t janus_pp_h265_eg_getbit(uint8_t *base, uint32_t offset) {
+/* Helpers to decode Exp-Golomb ('blen' is how many bits 'base' holds) */
+static uint32_t janus_pp_h265_eg_getbit(uint8_t *base, uint32_t blen, uint32_t offset) {
+	if(offset >= blen)
+		return 0;
 	return ((*(base + (offset >> 0x3))) >> (0x7 - (offset & 0x7))) & 0x1;
 }
 
-static uint32_t janus_pp_h265_eg_getbits(uint8_t *base, uint8_t num, uint32_t *offset) {
+static uint32_t janus_pp_h265_eg_getbits(uint8_t *base, uint32_t blen, uint8_t num, uint32_t *offset) {
 	uint32_t res = 0;
 	int32_t i = 0;
 	for(i=num-1; i>=0; i--) {
-		res |= janus_pp_h265_eg_getbit(base, (*offset)++) << i;
+		uint32_t bit = janus_pp_h265_eg_getbit(base, blen, (*offset)++);
+		if(i < 32)
+			res |= bit << i;
 	}
 	return res;
 }
 
-static uint32_t janus_pp_h265_eg_decode(uint8_t *base, uint32_t *offset) {
+static uint32_t janus_pp_h265_eg_decode(uint8_t *base, uint32_t blen, uint32_t *offset) {
 	uint32_t zeros = 0;
-	while(janus_pp_h265_eg_getbit(base, (*offset)++) == 0)
+	while(*offset < blen && janus_pp_h265_eg_getbit(base, blen, (*offset)++) == 0)
 		zeros++;
+	if(zeros > 31)
+		return 0;
 	uint32_t res = 1 << zeros;
 	if(zeros > 0) {
 		int32_t i = 0;
 		for(i=zeros-1; i>=0; i--) {
-			res |= janus_pp_h265_eg_getbit(base, (*offset)++) << i;
+			res |= janus_pp_h265_eg_getbit(base, blen, (*offset)++) << i;
 		}
 	}
 	return res-1;
 }
 
 /* Helper to parse a SPS (only to get the video resolution) */
-static void janus_pp_h265_parse_sps(char *buffer, int *width, int *height) {
+static void janus_pp_h265_parse_sps(char *buffer, int len, int *width, int *height) {
+	if(len <= 2)
+		return;
 	/* Get the layer ID first */
 	uint16_t unit = 0;
 	memcpy(&unit, buffer, sizeof(uint16_t));
@@ -174,64 +186,72 @@ static void janus_pp_h265_parse_sps(char *buffer, int *width, int *height) {
 	uint8_t sps_maxorext_m1 = 0;
 	/* Evaluate/skip everything until we get to the resolution */
 	uint32_t offset = 0;
+	uint32_t blen = (uint32_t)(len-2)*8;
 	uint8_t *base = (uint8_t *)(buffer+2);
 	int i = 0;
 	/* Skip sps_video_parameter_set_id (4 bits) */
-	janus_pp_h265_eg_getbits(base, 4, &offset);
+	janus_pp_h265_eg_getbits(base, blen, 4, &offset);
 	if(lid == 0) {
 		/* Skip sps_max_sub_layers_minus1 (3 bits) */
-		sps_maxorext_m1 = janus_pp_h265_eg_getbits(base, 3, &offset);
+		sps_maxorext_m1 = janus_pp_h265_eg_getbits(base, blen, 3, &offset);
 	} else {
 		/* Skip sps_ext_or_max_sub_layers_minus1 (3 bits) */
-		sps_maxorext_m1 = janus_pp_h265_eg_getbits(base, 3, &offset);
+		sps_maxorext_m1 = janus_pp_h265_eg_getbits(base, blen, 3, &offset);
 		if(sps_maxorext_m1 == 7)
 			multilayer = TRUE;
 	}
 	if(!multilayer) {
 		/* Skip sps_temporal_id_nesting_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* profile_tier_level is variable, start skipping general_profile_space (2 bits) */
-		janus_pp_h265_eg_getbits(base, 2, &offset);
+		janus_pp_h265_eg_getbits(base, blen, 2, &offset);
 		/* Skip general_tier_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_profile_idc (5 bits) */
-		janus_pp_h265_eg_getbits(base, 5, &offset);
+		janus_pp_h265_eg_getbits(base, blen, 5, &offset);
 		/* Skip general_profile_compatibility_flag (32 bits) */
-		janus_pp_h265_eg_getbits(base, 32, &offset);
+		janus_pp_h265_eg_getbits(base, blen, 32, &offset);
 		/* Skip general_progressive_source_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_interlaced_source_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_non_packed_constraint_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_frame_only_constraint_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_reserved_zero_43bits (43 bits) */
-		janus_pp_h265_eg_getbits(base, 43, &offset);
+		janus_pp_h265_eg_getbits(base, blen, 43, &offset);
 		/* Skip general_reserved_zero_bit (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 		/* Skip general_level_idc (8 bits) */
-		janus_pp_h265_eg_getbits(base, 8, &offset);
+		janus_pp_h265_eg_getbits(base, blen, 8, &offset);
 		/* Skip sub layer bits (2 per layer-1) */
 		if(sps_maxorext_m1) {
 			for(i=0; i<8; i++) {
-				janus_pp_h265_eg_getbit(base, offset++);
-				janus_pp_h265_eg_getbit(base, offset++);
+				janus_pp_h265_eg_getbit(base, blen, offset++);
+				janus_pp_h265_eg_getbit(base, blen, offset++);
 			}
 		}
 		/* FIXME There are other things to skip for multiple layers... */
 	}
 	/* Skip sps_seq_parameter_set_id */
-	janus_pp_h265_eg_decode(base, &offset);
+	janus_pp_h265_eg_decode(base, blen, &offset);
 	/* Skip chroma_format_idc */
-	uint32_t cfidc = janus_pp_h265_eg_decode(base, &offset);
+	uint32_t cfidc = janus_pp_h265_eg_decode(base, blen, &offset);
 	if(cfidc == 3) {
 		/* Skip separate_colour_plane_flag (1 bit) */
-		janus_pp_h265_eg_getbit(base, offset++);
+		janus_pp_h265_eg_getbit(base, blen, offset++);
 	}
 	/* We need pic_width_in_luma_samples and pic_heigth_in_luma_samples */
-	*width = janus_pp_h265_eg_decode(base, &offset);
-	*height = janus_pp_h265_eg_decode(base, &offset);
+	uint32_t w = janus_pp_h265_eg_decode(base, blen, &offset);
+	uint32_t h = janus_pp_h265_eg_decode(base, blen, &offset);
+	if(offset > blen) {
+		/* The SPS was truncated, so what we read above is not usable */
+		JANUS_LOG(LOG_WARN, "Truncated SPS, ignoring the resolution we parsed\n");
+		return;
+	}
+	*width = w;
+	*height = h;
 }
 
 int janus_pp_h265_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *info) {
@@ -317,7 +337,7 @@ int janus_pp_h265_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *in
 			len = j;
 			/* Parse to get width/height */
 			int width = 0, height = 0;
-			janus_pp_h265_parse_sps(prebuffer, &width, &height);
+			janus_pp_h265_parse_sps(prebuffer, len, &width, &height);
 			if(width*height > max_width*max_height) {
 				max_width = width;
 				max_height = height;
@@ -344,9 +364,11 @@ int janus_pp_h265_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *in
 			JANUS_LOG(LOG_HUGE, "[AP] %u/%u/%u/%u\n", fbit, type, lid, tid);
 			uint8_t *end = (uint8_t*)prebuffer + len, *p = NULL;
 			uint16_t payload_len;
-			for(p = (uint8_t*)prebuffer + 2; p < end - 2; p += payload_len) {
+			for(p = (uint8_t*)prebuffer + 2; end - p > 2; p += payload_len) {
 				payload_len = (p[0] << 8 | p[1]);
 				p += 2;
+				if(payload_len < 2 || payload_len > end - p)
+					break;
 
 				uint16_t unit = 0;
 				memcpy(&unit, p, sizeof(uint16_t));
@@ -383,7 +405,7 @@ int janus_pp_h265_preprocess(FILE *file, janus_pp_frame_packet *list, json_t *in
 						}
 						/* Parse to get width/height */
 						int width = 0, height = 0;
-						janus_pp_h265_parse_sps((char*)p, &width, &height);
+						janus_pp_h265_parse_sps((char*)p, j, &width, &height);
 						if(width*height > max_width*max_height) {
 							max_width = width;
 							max_height = height;
@@ -461,7 +483,7 @@ int janus_pp_h265_process(FILE *file, janus_pp_frame_packet *list, int *working)
 
 	int bytes = 0, numBytes = max_width*max_height*3;	/* FIXME */
 	uint8_t *received_frame = g_malloc0(numBytes);
-	uint8_t *buffer = g_malloc0(numBytes), *start = buffer;
+	uint8_t *buffer = g_malloc0(1500), *start = buffer;
 	int len = 0, frameLen = 0;
 	int keyFrame = 0;
 	gboolean keyframe_found = FALSE;
@@ -515,6 +537,7 @@ int janus_pp_h265_process(FILE *file, janus_pp_frame_packet *list, int *working)
 			memcpy(&unit, buffer, sizeof(uint16_t));
 			unit = ntohs(unit);
 			uint8_t type = (unit & 0x7E00) >> 9;
+			int res = 0;
 			if(type == 32 || type == 33 || type == 34 || type == 1) {
 				if(type == 32 || type == 33) {
 					keyFrame = 1;
@@ -524,23 +547,21 @@ int janus_pp_h265_process(FILE *file, janus_pp_frame_packet *list, int *working)
 					}
 				}
 				/* Add the NAL delimiter */
-				uint8_t *temp = received_frame + frameLen;
-				memset(temp, 0x00, 1);
-				memset(temp + 1, 0x00, 1);
-				memset(temp + 2, 0x01, 1);
-				frameLen += 3;
+				res = janus_pp_frame_append(received_frame, numBytes, &frameLen, janus_pp_h265_start_code, janus_pp_h265_start_code_len);
 			} else if(type == 48) {
 				/* AP */
 				uint8_t *end = buffer + len, *p = NULL;
 				uint16_t payload_len;
-				for(p = buffer + 2; p < end - 2; p += payload_len) {
+				for(p = buffer + 2; end - p > 2; p += payload_len) {
 					payload_len = (p[0] << 8 | p[1]);
 					p += 2;
-					uint8_t *temp = received_frame + frameLen;
-					temp[0] = 0;
-					temp[1] = 0;
-					temp[2] = 1;
-					memcpy(temp + 3, p, payload_len);
+					if(payload_len > end - p) {
+						JANUS_LOG(LOG_ERR, "Invalid size %"SCNu16" (exceeds AP size %d)\n", payload_len, (int)(end - p));
+						break;
+					}
+					if(janus_pp_frame_append(received_frame, numBytes, &frameLen, janus_pp_h265_start_code, janus_pp_h265_start_code_len) < 0 ||
+							janus_pp_frame_append(received_frame, numBytes, &frameLen, p, payload_len) < 0)
+						break;
 					switch(p[0] >> 1) {
 						case 32:
 						case 33:
@@ -554,23 +575,23 @@ int janus_pp_h265_process(FILE *file, janus_pp_frame_packet *list, int *working)
 						default:
 							break;
 					}
-					frameLen += 3 + payload_len;
 				}
 				if(tmp->next == NULL || tmp->next->ts > tmp->ts)
 					break;
 				tmp = tmp->next;
 				continue;
 			} else if(type == 49) {
+				if(len < 3) {
+					JANUS_LOG(LOG_WARN, "Fragment too small...\n");
+					if(tmp->next == NULL || tmp->next->ts > tmp->ts)
+						break;
+					tmp = tmp->next;
+					continue;
+				}
 				/* Check if this is the beginning of the FU */
 				uint8_t fuh = *(buffer+2);
 				uint8_t startbit = (fuh & 0x80) >> 7;
 				if(startbit) {
-					/* Add the NAL delimiter */
-					uint8_t *temp = received_frame + frameLen;
-					memset(temp, 0x00, 1);
-					memset(temp + 1, 0x00, 1);
-					memset(temp + 2, 0x01, 1);
-					frameLen += 3;
 					/* Update the NAL unit */
 					uint16_t fbit = (unit & 0x8000);
 					uint16_t nut = (fuh & 0x1F);
@@ -578,16 +599,18 @@ int janus_pp_h265_process(FILE *file, janus_pp_frame_packet *list, int *working)
 					uint16_t tid = (unit & 0x0007);
 					unit = fbit + (nut << 9) + lid + tid;
 					unit = htons(unit);
-					memcpy(received_frame + frameLen, &unit, sizeof(uint16_t));
-					frameLen += 2;
+					/* Add the NAL delimiter and the NAL unit header */
+					if(janus_pp_frame_append(received_frame, numBytes, &frameLen, janus_pp_h265_start_code, janus_pp_h265_start_code_len) < 0 ||
+							janus_pp_frame_append(received_frame, numBytes, &frameLen, (uint8_t *)&unit, sizeof(uint16_t)) < 0)
+						res = -1;
 				}
 				/* Skip the FU header */
 				buffer += 3;
 				len -= 3;
 			}
 			/* Frame manipulation */
-			memcpy(received_frame + frameLen, buffer, len);
-			frameLen += len;
+			if(res == 0)
+				janus_pp_frame_append(received_frame, numBytes, &frameLen, buffer, len);
 			if(len == 0)
 				break;
 			/* Check if timestamp changes: marker bit is not mandatory, and may be lost as well */
