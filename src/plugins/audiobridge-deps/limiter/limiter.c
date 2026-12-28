@@ -533,8 +533,8 @@ static void janus_audiobridge_calculate_scaling_factors_sse42(
         __m128 input_levels = _mm_loadu_ps(&envelope[i]);
 
         /* Create masks for the three conditions */
-        __m128 mask_low = _mm_cmp_ps(input_levels, threshold_low, _CMP_LE_OQ);
-        __m128 mask_high = _mm_cmp_ps(input_levels, threshold_high, _CMP_GE_OQ);
+        __m128 mask_low = _mm_cmple_ps(input_levels, threshold_low);
+        __m128 mask_high = _mm_cmpge_ps(input_levels, threshold_high);
         __m128 mask_mid = _mm_andnot_ps(mask_low, _mm_andnot_ps(mask_high, ones));
 
         /* Calculate scaling factors for each case */
