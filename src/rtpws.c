@@ -548,8 +548,12 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 		void *user, void *in, size_t len) {
 	janus_rtp_ws_connection *conn = (janus_rtp_ws_connection *)user;
 
-	if(conn && conn->closing && reason != LWS_CALLBACK_CLOSED &&
-			reason != LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION)
+	/* The user pointer is only our per-connection data once the WebSocket is
+	 * established: for LWS_CALLBACK_FILTER_NETWORK_CONNECTION, for instance, it's a
+	 * lws_filter_network_conn_args, and there conn->closing would overlap with the
+	 * client address (non-zero for IPv4-mapped IPv6 addresses) */
+	if((reason == LWS_CALLBACK_RECEIVE || reason == LWS_CALLBACK_SERVER_WRITEABLE) &&
+			conn && conn->closing)
 		return -1;
 
 	switch(reason) {
