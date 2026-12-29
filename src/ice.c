@@ -784,6 +784,30 @@ gboolean janus_plugin_session_is_alive(janus_plugin_session *plugin_session) {
 	}
 	return (result != NULL);
 }
+
+void janus_plugin_session_touch(janus_plugin_session *plugin_session) {
+	if(plugin_session == NULL || g_atomic_int_get(&plugin_session->stopped))
+		return;
+	/* Handles are only released after they're removed from this map, so get our
+	 * reference with the lock held: the handle has a reference to the session */
+	janus_mutex_lock_nodebug(&plugin_sessions_mutex);
+	janus_ice_handle *handle = NULL;
+	if(g_hash_table_lookup(plugin_sessions, plugin_session) != NULL)
+		handle = (janus_ice_handle *)plugin_session->gateway_handle;
+	if(handle != NULL)
+		janus_refcount_increase_nodebug(&handle->ref);
+	janus_mutex_unlock_nodebug(&plugin_sessions_mutex);
+	if(handle == NULL)
+		return;
+	janus_session *session = (janus_session *)handle->session;
+	if(session != NULL && !g_atomic_int_get(&session->destroyed) && !g_atomic_int_get(&session->timedout)) {
+		janus_mutex_lock_nodebug(&session->mutex);
+		session->last_activity = janus_get_monotonic_time();
+		janus_mutex_unlock_nodebug(&session->mutex);
+	}
+	janus_refcount_decrease_nodebug(&handle->ref);
+}
+
 static void janus_plugin_session_dereference(janus_plugin_session *plugin_session) {
 	if(plugin_session)
 		janus_refcount_decrease(&plugin_session->ref);
