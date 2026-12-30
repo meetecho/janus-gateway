@@ -2145,14 +2145,23 @@ static void janus_sip_sofia_logger_parse_fromto(char *buffer, const char *what, 
 	if(buffer == NULL || what == NULL)
 		return;
 	char *needle = strstr(buffer, what);
-	if(needle && identity && idlen > 0) {
+	if(needle == NULL)
+		return;
+	/* Both the uri and the tag belong to this header, so never look past its line */
+	char *header = needle + strlen(what);
+	char *eol = strstr(header, "\r\n");
+	if(eol == NULL)
+		eol = strchr(header, '\n');
+	if(eol == NULL)
+		eol = header + strlen(header);
+	if(identity && idlen > 0) {
 		/* URI first */
 		*identity = '\0';
-		char *start = strstr(needle + strlen(what), "<");
-		if(start) {
+		char *start = strstr(header, "<");
+		if(start && start < eol) {
 			start++;
-			char *end = strstr(needle, ">");
-			if(end) {
+			char *end = strstr(start, ">");
+			if(end && end < eol) {
 				size_t count = end - start;
 				count = count >= idlen ? idlen - 1 : count;
 				memcpy(identity, start, count);
@@ -2160,21 +2169,16 @@ static void janus_sip_sofia_logger_parse_fromto(char *buffer, const char *what, 
 			}
 		}
 	}
-	if(needle && tag && taglen > 0) {
+	if(tag && taglen > 0) {
 		/* Now the tag */
 		*tag = '\0';
-		char *start = strstr(needle + strlen(what), ";tag=");
-		if(start) {
+		char *start = strstr(header, ";tag=");
+		if(start && start < eol) {
 			start += strlen(";tag=");
-			char *end = strstr(start, "\r\n");
-			if(end == NULL)
-				end = strchr(start, '\n');
-			if(end) {
-				size_t count = end - start;
-				count = count >= taglen ? taglen - 1 : count;
-				memcpy(tag, start, count);
-				tag[count] = '\0';
-			}
+			size_t count = eol - start;
+			count = count >= taglen ? taglen - 1 : count;
+			memcpy(tag, start, count);
+			tag[count] = '\0';
 		}
 	}
 }
