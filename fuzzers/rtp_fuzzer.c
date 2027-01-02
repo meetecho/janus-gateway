@@ -129,7 +129,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
 	/* VP9 SVC context: plugins take the targets from the API, which only
 	 * checks they're not negative, so the spatial layer must stay in range */
-	janus_rtp_svc_context svc_context;
+	janus_rtp_svc_context svc_context = { 0 };
 	janus_rtp_svc_context_reset(&svc_context);
 	svc_context.spatial_target = 1000;
 	char copy_packet[size];
